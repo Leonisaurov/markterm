@@ -261,5 +261,55 @@ class MarkTermTest(unittest.TestCase):
                 os.close(master)
 
 
+    def test_paste_end_and_wheel_not_forwarded(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "paste.bin"
+            master, proc = self.spawn(
+                ["python3", str(ROOT / "tests" / "mouse_probe.py"), str(out)]
+            )
+            try:
+                self.drain(master, 0.4)
+                os.write(master, b"\x1b[200~PASTE\x1b[201~")
+                os.write(master, b"\x1b[<64;1;1M")
+                os.write(master, b"END")
+                deadline = time.monotonic() + 3
+                while not out.exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(out.exists())
+                data = out.read_bytes()
+                self.assertIn(b"PASTE", data)
+                self.assertNotIn(b"\x1b[<64;1;1M", data)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                os.close(master)
+
+    def test_x10_wheel_not_forwarded(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "wheel.bin"
+            master, proc = self.spawn(
+                ["python3", str(ROOT / "tests" / "mouse_probe.py"), str(out)]
+            )
+            try:
+                self.drain(master, 0.4)
+                os.write(master, b"\x1b[M`!!")
+                os.write(master, b"END")
+                deadline = time.monotonic() + 3
+                while not out.exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(out.exists())
+                self.assertNotIn(b"\x1b[M`!!", out.read_bytes())
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                os.close(master)
+
+
 if __name__ == "__main__":
     unittest.main()

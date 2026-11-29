@@ -484,6 +484,16 @@ static void test_mark_moves_in_scrollback(void) {
     puts("mark moves in scrollback OK");
 }
 
+static void test_origin_save_restore(void) {
+    Vt* vt = make_vt(10, 40);
+    const char* seq = "\x1b[3;20r\x1b[?6h\x1b[1;1H\x1b[s"
+                      "\x1b[?6l\x1b[2;1H\x1b[u";
+    vt_feed(vt, seq, strlen(seq));
+    assert(vt->origin);
+    assert(vt_cursor_y(vt) == 2);
+    puts("origin save/restore OK");
+}
+
 int main(void) {
     test_plain_text();
     test_sgr_colors_and_attributes();
@@ -512,6 +522,7 @@ int main(void) {
     test_parity_round3();
     test_mark_clears_rows();
     test_mark_moves_in_scrollback();
+    test_origin_save_restore();
     puts("markterm vt OK");
     return 0;
 }

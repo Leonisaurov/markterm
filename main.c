@@ -72,6 +72,7 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
             unsigned char button = (unsigned char)(c - 32);
             if (button == 64) vt_scroll(vt, 5);
             else if (button == 65) vt_scroll(vt, -5);
+            if (button == 64 || button == 65) in->mouse_forward = false;
         }
         if (in->mouse_forward && *forward_len < 4096) {
             forward[(*forward_len)++] = (char)c;
@@ -82,6 +83,12 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
     }
     if (in->in_esc) {
         if (in->len < sizeof(in->seq) - 1) in->seq[in->len++] = (char)c;
+        if (in->paste && strcmp(in->seq, "\x1b[201~") == 0) {
+            in->paste = false;   // bracketed paste ended: do not forward marker
+            in->in_esc = false;
+            in->len = 0;
+            return;
+        }
         // '[' and ']' are introducers, not final bytes. Treating them as
         // final broke every CSI/OSC sequence and forwarded them to the shell.
         if (c >= 0x40 && c <= 0x7e && c != '[' && c != ']') {
@@ -127,6 +134,12 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
         return;
     }
     if (in->paste) {
+        if (c == 27) {
+            in->in_esc = true;
+            in->len = 0;
+            if (in->len < sizeof(in->seq) - 1) in->seq[in->len++] = (char)c;
+            return;
+        }
         vt_snap_to_bottom(vt);
         if (*forward_len < 4096) forward[(*forward_len)++] = (char)c;
         return;

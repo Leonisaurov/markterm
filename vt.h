@@ -78,6 +78,7 @@ typedef struct {
     uint32_t last_cp;
     VtCell saved_cell;
     int saved_x, saved_y;
+    bool saved_origin;
     int alt_x, alt_y;
     uint8_t fg[3], bg[3];
     uint16_t attr;

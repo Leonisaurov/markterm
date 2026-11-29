@@ -111,6 +111,7 @@ static void reset_state(Vt* vt) {
     vt->bottom = vt->rows - 1;
     vt->saved_x = 0;
     vt->saved_y = 0;
+    vt->saved_origin = false;
     vt->autowrap = true;
     vt->origin = false;
     vt->last_cp = 0;
@@ -544,6 +545,7 @@ static void csi(Vt* vt, const char* params, char final) {
             vt->saved_cell.attr = vt->attr;
             memcpy(vt->saved_cell.fg, vt->fg, 3);
             memcpy(vt->saved_cell.bg, vt->bg, 3);
+            vt->saved_origin = vt->origin;
             break;
         case 'u':
             vt->cx = vt->saved_x;
@@ -551,6 +553,7 @@ static void csi(Vt* vt, const char* params, char final) {
             vt->attr = vt->saved_cell.attr;
             memcpy(vt->fg, vt->saved_cell.fg, 3);
             memcpy(vt->bg, vt->saved_cell.bg, 3);
+            vt->origin = vt->saved_origin;
             break;
         case 'h':
         case 'l': {
@@ -660,6 +663,7 @@ static void esc(Vt* vt, char final) {
             vt->saved_cell.attr = vt->attr;
             memcpy(vt->saved_cell.fg, vt->fg, 3);
             memcpy(vt->saved_cell.bg, vt->bg, 3);
+            vt->saved_origin = vt->origin;
             break;
         case '8':
             vt->cx = vt->saved_x;
@@ -667,6 +671,7 @@ static void esc(Vt* vt, char final) {
             vt->attr = vt->saved_cell.attr;
             memcpy(vt->fg, vt->saved_cell.fg, 3);
             memcpy(vt->bg, vt->saved_cell.bg, 3);
+            vt->origin = vt->saved_origin;
             break;
         case 'D': index_down(vt); break;
         case 'M': reverse_index(vt); break;
