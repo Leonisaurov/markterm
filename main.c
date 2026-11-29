@@ -17,6 +17,7 @@
 
 #define MARKTERM_VERSION "1.0.0"
 
+static bool quit_requested = false;
 static volatile sig_atomic_t resized = 1;
 static int active_master_fd = -1;
 
@@ -74,6 +75,10 @@ static void vt_reply(const char* data, size_t len, void* ctx) {
 
 static void process_input(Input* in, unsigned char c, Vt* vt,
                           char* forward, size_t* forward_len) {
+    if (c == 3 && !vt_modal_active(vt)) {
+        quit_requested = true;
+        return;
+    }
     if (in->mouse_bytes > 0) {
         if (in->mouse_bytes == 3) {
             unsigned char button = (unsigned char)(c - 32);
@@ -316,6 +321,7 @@ int main(int argc, char** argv) {
     char forward[4096];
     size_t forward_len = 0;
     Input input = {0};
+    bool child_gone = false;
     int status = 0;
 
     for (;;) {
@@ -328,7 +334,7 @@ int main(int argc, char** argv) {
         }
 
         struct pollfd fds[2];
-        fds[0].fd = pty.master;
+        fds[0].fd = child_gone ? -1 : pty.master;
         fds[0].events = POLLIN;
         fds[0].revents = 0;
         fds[1].fd = STDIN_FILENO;
@@ -366,7 +372,11 @@ int main(int argc, char** argv) {
                     }
                 }
             } else if (n == 0 || (n < 0 && errno != EINTR)) {
-                break;
+                if (vt_has_active_marks(&vt) && !child_gone) {
+                    child_gone = true;
+                } else {
+                    break;
+                }
             }
         }
 
@@ -377,7 +387,7 @@ int main(int argc, char** argv) {
                     process_input(&input, (unsigned char)buffer[i], &vt,
                                   forward, &forward_len);
                 }
-                if (forward_len > 0) {
+                if (forward_len > 0 && !child_gone) {
                     ti_write_all(pty.master, forward, forward_len);
                     forward_len = 0;
                 }
@@ -386,14 +396,24 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (quit_requested) break;
+
         // One render per iteration; vt_render emits only changed cells.
         vt_tick(&vt);
         if (vt.dirty) draw(&vt);
 
-        pid_t reaped = waitpid(pty.child, &status, WNOHANG);
-        if (reaped == pty.child) {
-            pty.child = -1;
-            break;
+        if (pty.child > 0) {
+            pid_t reaped = waitpid(pty.child, &status, WNOHANG);
+            if (reaped == pty.child) {
+                pty.child = -1;
+                if (vt_has_active_marks(&vt) && !child_gone) {
+                    // Keep the elements alive like HTML components; the
+                    // wrapped command has exited but its elements persist.
+                    child_gone = true;
+                } else {
+                    break;
+                }
+            }
         }
     }
 

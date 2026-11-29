@@ -495,5 +495,22 @@ class MarkTermTest(unittest.TestCase):
         self.assertIn("markterm", result.stderr)
 
 
+    def test_elements_keep_markterm_alive_until_ctrl_c(self):
+        master, proc = self.spawn(
+            ["python3", str(ROOT / "scripts" / "markterm-mark.py"), "PERSISTE"]
+        )
+        try:
+            out = self.drain(master, 1.0)
+            self.assertIn(b"PERSISTE", out)
+            self.assertIsNone(proc.poll())
+            os.write(master, b"\x03")
+            self.assertEqual(proc.wait(timeout=3), 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
+
 if __name__ == "__main__":
     unittest.main()
