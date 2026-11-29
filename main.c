@@ -43,7 +43,7 @@ static void forward_to_child(char* forward, size_t* forward_len,
     *forward_len += len;
 }
 
-static void forward_mouse(Vt* vt, const char* seq, size_t len,
+static void forward_mouse(Vt* vt, const char* seq, size_t len, int force_button,
                           char* forward, size_t* forward_len) {
     unsigned int modes = vt_mouse_modes(vt);
     if ((modes & (VT_MOUSE_1000 | VT_MOUSE_1002 | VT_MOUSE_1003)) == 0) return;
@@ -54,6 +54,7 @@ static void forward_mouse(Vt* vt, const char* seq, size_t len,
     // The child asked for X10 but the host sends SGR: translate.
     int button = 0, col = 0, row = 0;
     sscanf(seq + 3, "%d;%d;%d", &button, &col, &row);
+    if (force_button >= 0) button = force_button;
     char x10[6] = {27, '[', 'M', (char)(button + 32),
                    (char)(col + 32), (char)(row + 32)};
     forward_to_child(forward, forward_len, x10, sizeof(x10));
@@ -105,8 +106,12 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
                 if (in->mouse_forward) {
                     forward_to_child(forward, forward_len, in->seq, in->len);
                 }
-            } else if (c == 'M' && strncmp(in->seq, "\x1b[<", 4) == 0) {
-                forward_mouse(vt, in->seq, in->len, forward, forward_len);
+            } else if ((c == 'M' || c == 'm') &&
+                       strncmp(in->seq, "\x1b[<", 3) == 0) {
+                // SGR press uses 'M', release uses 'm'; X10 has no release bit
+                // distinction, so translate release as button 3.
+                forward_mouse(vt, in->seq, in->len, c == 'm' ? 3 : -1,
+                              forward, forward_len);
             } else {
                 vt_snap_to_bottom(vt);
                 if (strcmp(in->seq, "\x1b[200~") == 0) in->paste = true;
@@ -270,6 +275,15 @@ int main(int argc, char** argv) {
                                        "\x1b]0;%s\x07", vt.title);
                     if (len > 0) {
                         ti_write_all(STDOUT_FILENO, title_buf, (size_t)len);
+                    }
+                }
+                char clip[256];
+                if (vt_take_clipboard(&vt, clip, sizeof(clip))) {
+                    char clip_buf[320];
+                    int len = snprintf(clip_buf, sizeof(clip_buf),
+                                       "\x1b]52;c;%s\x07", clip);
+                    if (len > 0) {
+                        ti_write_all(STDOUT_FILENO, clip_buf, (size_t)len);
                     }
                 }
             } else if (n == 0 || (n < 0 && errno != EINTR)) {

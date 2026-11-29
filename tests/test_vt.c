@@ -430,6 +430,60 @@ static void test_new_parity_gaps(void) {
     puts("new parity gaps OK");
 }
 
+static void test_parity_round3(void) {
+    Vt* vt = make_vt(4, 20);
+    vt_feed(vt, "\x1b[$q", 4);
+    assert(strcmp(reply_buffer, "\x1b[0$q") == 0);
+    vt_feed(vt, "\x1b[?2004$p", strlen("\x1b[?2004$p"));
+    assert(strstr(reply_buffer, "\x1b[?2004;") != NULL);
+
+    vt = make_vt(4, 20);
+    vt_feed(vt, "\x1b[>4;2m", strlen("\x1b[>4;2m"));
+    assert(vt->modify_other_keys == 2);
+    vt_feed(vt, "\x1b[I", 3);
+    assert(vt->focused);
+    vt_feed(vt, "\x1b[O", 3);
+    assert(!vt->focused);
+
+    vt = make_vt(4, 20);
+    vt_feed(vt, "\x1b]52;c;HOLA\x07", strlen("\x1b]52;c;HOLA\x07"));
+    char clip[64];
+    assert(vt_take_clipboard(vt, clip, sizeof(clip)));
+    assert(strcmp(clip, "HOLA") == 0);
+    assert(!vt_take_clipboard(vt, clip, sizeof(clip)));
+
+    vt = make_vt(4, 20);
+    const char* link_seq = "\x1b]8;;https://x" "\x07" "A" "\x1b]8;;" "\x07";
+    vt_feed(vt, link_seq, strlen(link_seq));
+    assert(strcmp(vt->hyperlink, "") == 0);
+    puts("parity round3 OK");
+}
+
+static void test_mark_clears_rows(void) {
+    Vt* vt = make_vt(3, 20);
+    vt_feed(vt, "\x1b]9901;BYE\x07", strlen("\x1b]9901;BYE\x07"));
+    assert(vt_mark_active(vt, 0));
+    vt_feed(vt, "\x1b]9902\x07", strlen("\x1b]9902\x07"));
+    assert(vt->dirty_rows[0]);
+    assert(!vt_mark_active(vt, 0));
+    puts("mark clears rows OK");
+}
+
+static void test_mark_moves_in_scrollback(void) {
+    Vt* vt = make_vt(3, 20);
+    vt_feed(vt, "\x1b]9901;MOVE\x07", strlen("\x1b]9901;MOVE\x07"));
+    vt_feed(vt, "a\nb\nc\nd\ne\nf\n", strlen("a\nb\nc\nd\ne\nf\n"));
+    vt_scroll(vt, 6);
+    char* before = vt_render(vt);
+    for (int i = 0; i < 10; i++) vt_tick(vt);
+    assert(vt->dirty);
+    char* after = vt_render(vt);
+    assert(strcmp(before, after) != 0);
+    free(before);
+    free(after);
+    puts("mark moves in scrollback OK");
+}
+
 int main(void) {
     test_plain_text();
     test_sgr_colors_and_attributes();
@@ -455,6 +509,9 @@ int main(void) {
     test_utf8_mark();
     test_clear_scrollback_3j();
     test_new_parity_gaps();
+    test_parity_round3();
+    test_mark_clears_rows();
+    test_mark_moves_in_scrollback();
     puts("markterm vt OK");
     return 0;
 }

@@ -234,5 +234,32 @@ class MarkTermTest(unittest.TestCase):
             os.close(master)
 
 
+    def test_sgr_mouse_is_translated_to_x10_for_child(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "mouse.bin"
+            master, proc = self.spawn(
+                ["python3", str(ROOT / "tests" / "mouse_probe.py"), str(out)]
+            )
+            try:
+                self.drain(master, 0.4)
+                os.write(master, b"\x1b[<0;5;5M")
+                os.write(master, b"\x1b[<0;5;5m")
+                os.write(master, b"END")
+                deadline = time.monotonic() + 3
+                while not out.exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(out.exists())
+                data = out.read_bytes()
+                self.assertIn(b"\x1b[M %%", data)   # press, button 0
+                self.assertIn(b"\x1b[M#%%", data)   # release, button 3
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                os.close(master)
+
+
 if __name__ == "__main__":
     unittest.main()

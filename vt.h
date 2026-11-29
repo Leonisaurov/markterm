@@ -70,6 +70,11 @@ typedef struct {
     bool title_dirty;
     bool dirty_rows[VT_MAX_ROWS];
     unsigned int mouse_modes;
+    int modify_other_keys;
+    bool focused;
+    char clipboard[256];
+    bool clipboard_dirty;
+    char hyperlink[256];
     uint32_t last_cp;
     VtCell saved_cell;
     int saved_x, saved_y;
@@ -112,6 +117,7 @@ void vt_snap_to_bottom(Vt* vt); /* typing returns from scrollback to live screen
 bool vt_take_title(Vt* vt); /* consumes a pending host-title update */
 unsigned int vt_mouse_modes(const Vt* vt);
 bool vt_has_active_marks(const Vt* vt);
+bool vt_take_clipboard(Vt* vt, char* out, size_t cap);
 uint32_t vt_cell(const Vt* vt, int row, int col);
 uint16_t vt_cell_attr(const Vt* vt, int row, int col);
 int vt_cursor_x(const Vt* vt);

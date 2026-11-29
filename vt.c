@@ -64,8 +64,16 @@ static void append_cp(char** buf, size_t* len, size_t* cap, uint32_t cp) {
     append(buf, len, cap, encoded, n);
 }
 
+static int line_id_at(Vt* vt, int r);
+
 static void mark_dirty(Vt* vt, int row) {
     if (row >= 0 && row < VT_MAX_ROWS) vt->dirty_rows[row] = true;
+}
+
+static void mark_dirty_for_line(Vt* vt, int line_id) {
+    for (int r = 0; r < vt->rows; r++) {
+        if (line_id_at(vt, r) == line_id) mark_dirty(vt, r);
+    }
 }
 
 static void blank_cell(Vt* vt, VtCell* cell) {
@@ -306,7 +314,11 @@ static void set_separator(Vt* vt) {
 }
 
 static void clear_marks(Vt* vt) {
-    for (int m = 0; m < VT_MAX_MARKS; m++) vt->marks[m].active = false;
+    for (int m = 0; m < VT_MAX_MARKS; m++) {
+        if (!vt->marks[m].active) continue;
+        mark_dirty_for_line(vt, vt->marks[m].line_id);
+        vt->marks[m].active = false;
+    }
 }
 
 static void clear_marks_on_row(Vt* vt, int row) {
@@ -416,6 +428,13 @@ static int mode_status(Vt* vt, int mode) {
 }
 
 static void csi(Vt* vt, const char* params, char final) {
+    if (params[0] == '<' && final == 'm') return;  // mouse release, bridge handles it
+    if (params[0] == '>' && final == 'm') {        // modifyOtherKeys
+        int level = 0;
+        sscanf(params + 1, "%*d;%d", &level);
+        vt->modify_other_keys = level;
+        return;
+    }
     int p[24] = {0};
     int count = 0;
     bool private_mode = false;
@@ -593,6 +612,11 @@ static void csi(Vt* vt, const char* params, char final) {
             reply(vt, private_mode ? "\x1b[?1;2c" : "\x1b[?62;1;2c",
                   private_mode ? 6 : 10);
             break;
+        case 'q':
+            if (strchr(params, '$') != NULL) reply(vt, "\x1b[0$q", 5);
+            break;
+        case 'I': vt->focused = true; break;
+        case 'O': vt->focused = false; break;
         case 'g':
             if (p[0] == 3) {
                 for (int c = 0; c < vt->cols; c++) vt->tabs[c] = -1;
@@ -699,6 +723,23 @@ static void finish_osc(Vt* vt) {
         if (cps >= 1 && cps <= 60) vt->default_cps = cps;
     } else if (strncmp(vt->osc, "9902", 4) == 0) {
         clear_marks(vt);
+    } else if (strncmp(vt->osc, "52;", 3) == 0) {
+        const char* value = strchr(vt->osc + 3, ';');
+        value = value != NULL ? value + 1 : vt->osc + 3;
+        size_t n = strlen(value);
+        if (n >= sizeof(vt->clipboard)) n = sizeof(vt->clipboard) - 1;
+        memcpy(vt->clipboard, value, n);
+        vt->clipboard[n] = '\0';
+        vt->clipboard_dirty = true;
+    } else if (strncmp(vt->osc, "8;", 2) == 0) {
+        const char* semi = strchr(vt->osc + 2, ';');
+        const char* uri = semi != NULL ? semi + 1 : vt->osc + 2;
+        size_t n = strlen(uri);
+        if (n >= sizeof(vt->hyperlink)) n = sizeof(vt->hyperlink) - 1;
+        memcpy(vt->hyperlink, uri, n);
+        vt->hyperlink[n] = '\0';
+        if (vt->hyperlink[0] != '\0') vt->attr |= VT_ATTR_UNDER;
+        else vt->attr &= ~VT_ATTR_UNDER;
     } else if (strncmp(vt->osc, "0;", 2) == 0 || strncmp(vt->osc, "2;", 2) == 0) {
         size_t n = strlen(vt->osc + 2);
         if (n >= sizeof(vt->title)) n = sizeof(vt->title) - 1;
@@ -784,7 +825,7 @@ void vt_tick(Vt* vt) {
             m->accum -= 40;
             m->pos++;
             if (m->pos > vt->cols) m->pos = -m->len;
-            mark_dirty(vt, m->row);
+            mark_dirty_for_line(vt, m->line_id);
             vt->dirty = true;
         }
     }
@@ -816,6 +857,17 @@ bool vt_has_active_marks(const Vt* vt) {
         if (vt->marks[i].active) return true;
     }
     return false;
+}
+
+bool vt_take_clipboard(Vt* vt, char* out, size_t cap) {
+    if (!vt->clipboard_dirty) return false;
+    vt->clipboard_dirty = false;
+    if (cap == 0) return true;
+    size_t n = strlen(vt->clipboard);
+    if (n >= cap) n = cap - 1;
+    memcpy(out, vt->clipboard, n);
+    out[n] = '\0';
+    return true;
 }
 
 bool vt_take_title(Vt* vt) {
