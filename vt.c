@@ -221,6 +221,18 @@ static void set_separator(Vt* vt) {
     }
 }
 
+static void clear_marks(Vt* vt) {
+    for (int m = 0; m < VT_MAX_MARKS; m++) vt->marks[m].active = false;
+}
+
+static void clear_marks_on_row(Vt* vt, int row) {
+    for (int m = 0; m < VT_MAX_MARKS; m++) {
+        if (vt->marks[m].active && vt->marks[m].row == row) {
+            vt->marks[m].active = false;
+        }
+    }
+}
+
 static void reply(Vt* vt, const char* data, size_t len) {
     if (vt->reply != NULL) vt->reply(data, len, vt->reply_ctx);
 }
@@ -330,14 +342,20 @@ static void csi(Vt* vt, const char* params, char final) {
                   break;
         case 'd': vt->cy = (p[0] ? p[0] : 1) - 1; break;
         case 'J':
-            if (p[0] == 2 || p[0] == 3) erase(vt, 0, vt->rows - 1, 0, vt->cols - 1);
+            if (p[0] == 2 || p[0] == 3) {
+                erase(vt, 0, vt->rows - 1, 0, vt->cols - 1);
+                clear_marks(vt);  // <mark> is part of the current screen
+            }
             else if (p[0] == 0) {
                 erase(vt, vt->cy, vt->cy, vt->cx, vt->cols - 1);
                 erase(vt, vt->cy + 1, vt->rows - 1, 0, vt->cols - 1);
             } else erase(vt, 0, vt->cy, 0, vt->cols - 1);
             break;
         case 'K':
-            if (p[0] == 2) erase(vt, vt->cy, vt->cy, 0, vt->cols - 1);
+            if (p[0] == 2) {
+                erase(vt, vt->cy, vt->cy, 0, vt->cols - 1);
+                clear_marks_on_row(vt, vt->cy);
+            }
             else if (p[0] == 1) erase(vt, vt->cy, vt->cy, 0, vt->cx);
             else erase(vt, vt->cy, vt->cy, vt->cx, vt->cols - 1);
             break;
@@ -407,6 +425,7 @@ static void csi(Vt* vt, const char* params, char final) {
                                 vt->view = 0;
                             }
                             vt->in_alt = set;
+                            clear_marks(vt);
                             vt->dirty = true;
                             vt->force_redraw = true;
                             memset(vt->alt, 0, sizeof(vt->alt));
@@ -446,6 +465,7 @@ static void esc(Vt* vt, char final) {
         case 'D': index_down(vt); break;
         case 'M': reverse_index(vt); break;
         case 'c': {
+            clear_marks(vt);
             vt->in_alt = false;
             vt->bracketed_paste = false;
             vt->cursor_visible = true;
@@ -493,7 +513,7 @@ static void finish_osc(Vt* vt) {
         int cps = atoi(vt->osc + 5);
         if (cps >= 1 && cps <= 60) vt->default_cps = cps;
     } else if (strncmp(vt->osc, "9902", 4) == 0) {
-        for (int m = 0; m < VT_MAX_MARKS; m++) vt->marks[m].active = false;
+        clear_marks(vt);
     } else if (strncmp(vt->osc, "0;", 2) == 0 || strncmp(vt->osc, "2;", 2) == 0) {
         size_t n = strlen(vt->osc + 2);
         if (n >= sizeof(vt->title)) n = sizeof(vt->title) - 1;

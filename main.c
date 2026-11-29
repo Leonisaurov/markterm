@@ -41,8 +41,14 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
         if (in->len < sizeof(in->seq) - 1) in->seq[in->len++] = (char)c;
         if (c >= 0x40 && c <= 0x7e) {
             in->seq[in->len] = '\0';
-            if (strcmp(in->seq, "\x1b[5~") == 0) vt_scroll(vt, 5);
-            else if (strcmp(in->seq, "\x1b[6~") == 0) vt_scroll(vt, -5);
+            // PageUp/PageDown with any modifier: ESC[5~ / ESC[6~ /
+            // ESC[5;2~ ... Otherwise the child shell treats them as history.
+            bool page_up = in->seq[0] == 27 && in->seq[1] == '[' &&
+                           in->seq[2] == '5' && c == '~';
+            bool page_down = in->seq[0] == 27 && in->seq[1] == '[' &&
+                             in->seq[2] == '6' && c == '~';
+            if (page_up) vt_scroll(vt, 5);
+            else if (page_down) vt_scroll(vt, -5);
             else {
                 if (strcmp(in->seq, "\x1b[200~") == 0) in->paste = true;
                 else if (strcmp(in->seq, "\x1b[201~") == 0) in->paste = false;

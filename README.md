@@ -43,6 +43,12 @@ ESC ] 9904 ; <cps> BEL      set default speed for new marks (1..60 cells/sec)
 at 8 cells/second by default; the screen and the host cursor are restored
 exactly as they were when markterm exits.
 
+A `<mark>` or `<hr>` is part of the current screen: `clear` (`CSI 2J`/`3J`), a
+full reset (`ESC c`), an erased line, a switch of alternate screen, or the line
+scrolling off the display all remove it. `Shift+PgUp`/`PgDn` scroll the
+scrollback (modifier variants such as `CSI 5;2~` are handled too) and are never
+forwarded to the shell as history commands.
+
 For example:
 
 ```sh

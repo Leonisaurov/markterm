@@ -274,6 +274,29 @@ static void test_separator(void) {
     puts("separator OK");
 }
 
+static void test_clear_removes_marks(void) {
+    Vt* vt = make_vt(3, 20);
+    vt_feed(vt, "\x1b]9901;CLEARME\x07", strlen("\x1b]9901;CLEARME\x07"));
+    vt_feed(vt, "\x1b]9903\x07", strlen("\x1b]9903\x07"));
+    assert(vt_mark_active(vt, 0));
+    assert(vt_mark_active(vt, 1));
+
+    vt_feed(vt, "\x1b[2J", 4); /* tput clear */
+    assert(!vt_mark_active(vt, 0));
+    assert(!vt_mark_active(vt, 1));
+    char* frame = vt_render(vt);
+    assert(strstr(frame, "CLEARME") == NULL);
+    assert(strstr(frame, "\x1b[48;2;255;255;255m") == NULL);
+    free(frame);
+
+    vt_feed(vt, "\x1b]9901;AGAIN\x07", strlen("\x1b]9901;AGAIN\x07"));
+    assert(vt_mark_active(vt, 0));
+    vt_feed(vt, "\x1b", 1);
+    vt_feed(vt, "c", 1); /* RIS reset */
+    assert(!vt_mark_active(vt, 0));
+    puts("clear removes marks OK");
+}
+
 int main(void) {
     test_plain_text();
     test_sgr_colors_and_attributes();
@@ -291,6 +314,7 @@ int main(void) {
     test_cursor_restored_after_cell_writes();
     test_speed_option();
     test_separator();
+    test_clear_removes_marks();
     puts("markterm vt OK");
     return 0;
 }
