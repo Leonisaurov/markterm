@@ -65,6 +65,12 @@ static void append_cp(char** buf, size_t* len, size_t* cap, uint32_t cp) {
     append(buf, len, cap, encoded, n);
 }
 
+static int pct_of(int value, int max) {
+    if (max <= 0 || value <= 0) return 0;
+    if (value >= max) return 100;
+    return (int)(((int64_t)value * 100) / max);
+}
+
 static bool group_visible(const Vt* vt, const VtMark* m) {
     return m->group == 0 || m->group == vt->active_group;
 }
@@ -1895,7 +1901,8 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
         int pos = 0;
         char field[VT_MARK_TEXT];
         for (int i = 0; pipe_field(m->body, i, field, sizeof(field)); i++) {
-            int len = (int)strlen(field) + 6;  // "(•) " + label + "  "
+            // Mismo ancho en celdas que usa el render: "( ) " + label + "  ".
+            int len = 4 + decode_utf8(field, NULL, 0) + 2;
             if (col >= pos && col < pos + len) {
                 m->value = i;
                 char out[128];
@@ -1910,7 +1917,7 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
                 vt->dirty = true;
                 return true;
             }
-            pos += len + 2;
+            pos += len;
         }
         return false;
     }
@@ -1927,7 +1934,7 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
         return true;
     }
     if (m->kind == EL_METER) {
-        int pct = m->max > 0 ? m->value * 100 / m->max : 0;
+        int pct = pct_of(m->value, m->max);
         char out[128];
         snprintf(out, sizeof(out), "MEDIDOR %d: %d%%", m->id, pct);
         show_event(vt, m->line_id, out, (int)strlen(m->text) + 24);
@@ -2420,7 +2427,7 @@ static VtCell rendered_cell(Vt* vt, int r, int c, uint64_t mark_mask) {
                 buf_add(line, &n, sizeof(line), " ⟧");
             } else {
                 int width = vt->cols > 30 ? 12 : 6;
-                int pct = m->max > 0 ? m->value * 100 / m->max : 0;
+                int pct = pct_of(m->value, m->max);
                 int filled = pct * width / 100;
                 buf_add(line, &n, sizeof(line), m->text);
                 buf_add(line, &n, sizeof(line), " [");
@@ -2486,7 +2493,7 @@ static VtCell rendered_cell(Vt* vt, int r, int c, uint64_t mark_mask) {
                 char line[VT_MARK_TEXT];
                 size_t n = 0;
                 int width = vt->cols > 24 ? 16 : 8;
-                int pct = m->max > 0 ? m->value * 100 / m->max : 0;
+                int pct = pct_of(m->value, m->max);
                 if (pct < 0) pct = 0;
                 if (pct > 100) pct = 100;
                 int filled = pct * width / 100;

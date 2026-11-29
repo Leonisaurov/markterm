@@ -792,6 +792,29 @@ static void test_details_in_scrollback(void) {
     puts("details in scrollback OK");
 }
 
+static void test_radio_and_meter_edges(void) {
+    Vt* vt = make_vt(6, 60);
+    vt_feed(vt, "\x1b]9923;1;Aho|Manana|Nino;0\x07",
+            strlen("\x1b]9923;1;Aho|Manana|Nino;0\x07"));
+    const char* names[] = {"Aho", "Manana", "Nino"};
+    int widths[3];
+    for (int i = 0; i < 3; i++) widths[i] = 6 + (int)strlen(names[i]);
+    int col = 0;
+    for (int i = 0; i < 3; i++) {
+        assert(vt_element_click(vt, 0, col, 0));
+        assert(vt->marks[0].value == i);
+        col += widths[i];
+    }
+
+    vt = make_vt(6, 60);
+    vt_feed(vt, "\x1b]9928;9;CPU;2000000000;2000000000\x07",
+            strlen("\x1b]9928;9;CPU;2000000000;2000000000\x07"));
+    char* frame = vt_render(vt);
+    assert(strstr(frame, "100%") != NULL);
+    free(frame);
+    puts("radio and meter edges OK");
+}
+
 static void test_auto_ids_are_unique(void) {
     Vt* vt = make_vt(6, 60);
     vt_feed(vt, "\x1b]9907;100000;50\x07",
@@ -981,6 +1004,7 @@ int main(void) {
     test_event_after_scroll();
     test_events_off_by_default();
     test_modal_action_keeps_cursor_row();
+    test_radio_and_meter_edges();
     test_auto_ids_are_unique();
     test_details_at_bottom();
     test_details_in_scrollback();
