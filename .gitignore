@@ -3,3 +3,4 @@
 markterm
 tests/test_vt
 __pycache__/
+tests/bench_vt
