@@ -512,5 +512,25 @@ class MarkTermTest(unittest.TestCase):
             os.close(master)
 
 
+    def test_progress_button_action_inside_shell(self):
+        master, proc = self.spawn(["bash", "--norc", "-i"])
+        try:
+            self.drain(master, 0.8)
+            os.write(master,
+                     b"python3 scripts/markterm-demo-progress-button.py\n")
+            out = self.drain(master, 1.2)
+            for _ in range(3):
+                os.write(master, b"\x1b[<0;1;3M")  # click [ Subir ]
+                out += self.drain(master, 0.4)
+            rows = reconstruct(out)
+            self.assertTrue(any("30%" in row for row in rows))
+            self.assertTrue(any("BOTON 9: progress:1:10" in row for row in rows))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
+
 if __name__ == "__main__":
     unittest.main()

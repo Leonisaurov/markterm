@@ -65,7 +65,17 @@ también lea la respuesta OSC por sí mismo, añade `--listen` a
 ./markterm python3 scripts/markterm-dialog.py 6 "¿Continuar?"
 ```
 
-También puedes abrir `./markterm` y ejecutarlos desde su shell.
+También puedes abrir `./markterm` y ejecutarlos desde su shell. Los elementos
+quedan como texto normal en su línea, el prompt sigue funcionando y markterm
+gestiona los clics internamente. Acción soportada en botones: `progress:<id>:<delta>`.
+
+Ejemplo completo (barra + botón que la sube al hacer clic):
+
+```sh
+./markterm
+$ python3 scripts/markterm-demo-progress-button.py
+$ # clic en [ Subir ] tres veces -> barra al 30%
+```
 
 ## The new escape code
 

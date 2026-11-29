@@ -1116,6 +1116,24 @@ static void show_event(Vt* vt, const char* text) {
     vt->dirty = true;
 }
 
+// Acciones que markterm ejecuta por sí mismo al pulsar un botón.
+static void run_action(Vt* vt, const char* action) {
+    if (action == NULL || action[0] == '\0') return;
+    if (strncmp(action, "progress:", 9) == 0) {
+        int id = 0, delta = 0;
+        sscanf(action + 9, "%d:%d", &id, &delta);
+        VtMark* bar = find_element(vt, id);
+        if (bar != NULL && bar->kind == EL_PROGRESS) {
+            int value = bar->value + delta;
+            if (value < 0) value = 0;
+            if (value > 100) value = 100;
+            bar->value = value;
+            mark_dirty_for_line(vt, bar->line_id);
+            vt->dirty = true;
+        }
+    }
+}
+
 bool vt_element_click(Vt* vt, int row, int col, int button) {
     if (button != 0) return false;
     int idx = vt_element_at(vt, row, col);
@@ -1135,6 +1153,7 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
         char out[VT_MARK_TEXT + 64];
         int n = snprintf(out, sizeof(out), "\x1b]9910;%d;click\x07", m->id);
         if (n > 0) reply(vt, out, (size_t)n);
+        run_action(vt, m->body);
         snprintf(out, sizeof(out), "BOTON %d: %s", m->id,
                  m->body[0] ? m->body : "click");
         show_event(vt, out);
@@ -1337,7 +1356,7 @@ static VtCell rendered_cell(Vt* vt, int r, int c, bool has_mark) {
                 int count = decode_utf8(box, glyphs, VT_MARK_TEXT);
                 if (c >= count) continue;
                 cell.cp = glyphs[c];
-                style |= m->value ? VT_ATTR_REVERSE : VT_ATTR_HIDDEN;
+                style |= m->value ? VT_ATTR_BOLD : VT_ATTR_HIDDEN;
                 break;
             }
             case EL_DETAILS: {
