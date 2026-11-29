@@ -84,6 +84,15 @@ int main(int argc, char** argv) {
         printf("markterm %s\n", MARKTERM_VERSION);
         return 0;
     }
+    if (argc > 1 && (strcmp(argv[1], "--help") == 0 ||
+                     strcmp(argv[1], "-h") == 0)) {
+        printf("Uso: markterm [--demo] [COMANDO [ARG...]]\n"
+               "Puente PTY que añade los escape codes <mark> y <hr>.\n"
+               "Opciones: -V/--version, -h/--help, --demo (mark + separador visibles)\n");
+        return 0;
+    }
+
+    bool demo = argc > 1 && strcmp(argv[1], "--demo") == 0;
 
     struct termios saved;
     bool have_term = ti_tty_raw(STDIN_FILENO, &saved) == 0;
@@ -118,10 +127,11 @@ int main(int argc, char** argv) {
         cmd[0] = shell;
         cmd[1] = NULL;
     }
-    if (argc > 1) {
-        cmd[0] = argv[1];
-        cmd[1] = argc > 2 ? argv[2] : NULL;
-        if (argc > 3) cmd[2] = argv[3];
+    int argi = demo ? 2 : 1;
+    if (argc > argi) {
+        cmd[0] = argv[argi];
+        cmd[1] = argc > argi + 1 ? argv[argi + 1] : NULL;
+        if (argc > argi + 2) cmd[2] = argv[argi + 2];
     }
     if (ti_pty_spawn(&pty, cmd) == -1) {
         perror("ti_pty_spawn");
@@ -136,6 +146,14 @@ int main(int argc, char** argv) {
     if (speed_env != NULL) {
         int cps = atoi(speed_env);
         if (cps >= 1 && cps <= 60) vt.default_cps = cps;
+    }
+
+    if (demo) {
+        // Push the shell prompt below the two demo rows.
+        ti_write_all(pty.master, "\n\n", 2);
+        const char* setup =
+            "\x1b[1;1H\x1b]9901;MARKTERM\x07\x1b[2;1H\x1b]9903\x07\x1b[3;1H";
+        vt_feed(&vt, setup, strlen(setup));
     }
 
     // Save the host cursor before taking over the alternate screen.

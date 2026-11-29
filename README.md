@@ -25,6 +25,8 @@ git submodule update --init --recursive
 make          # builds the backend first
 make test     # VT unit tests + PTY end-to-end smoke test
 ./markterm    # wraps $SHELL (or ./markterm cmd args)
+./markterm --demo            # muestra mark + separador sobre el prompt
+./markterm --help
 ./markterm --version
 ```
 

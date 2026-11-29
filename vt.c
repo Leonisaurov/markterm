@@ -194,7 +194,7 @@ static void set_mark(Vt* vt, const char* text) {
         if (!m->active) {
             memset(m, 0, sizeof(*m));
             m->row = vt->cy;
-            m->pos = -1;
+            m->pos = 0;
             m->cps = vt->default_cps > 0 ? vt->default_cps : 8;
             m->accum = 0;
             size_t n = strlen(text);

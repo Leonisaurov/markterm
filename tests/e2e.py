@@ -43,5 +43,34 @@ class MarkTermTest(unittest.TestCase):
             os.close(master)
 
 
+    def test_demo_shows_mark_and_separator(self):
+        master, slave = pty.openpty()
+        proc = subprocess.Popen(
+            [str(BIN), "--demo", "sh", "-c", "sleep 0.3"],
+            stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+        )
+        os.close(slave)
+        output = bytearray()
+        try:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                ready, _, _ = select.select([master], [], [], 0.1)
+                if ready:
+                    try:
+                        output.extend(os.read(master, 65536))
+                    except OSError:
+                        break
+                if proc.poll() is not None:
+                    break
+            self.assertEqual(proc.wait(timeout=5), 0)
+            self.assertIn(b"MARKTERM", bytes(output))
+            self.assertIn(b"\x1b[48;2;255;255;255m", bytes(output))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
+
 if __name__ == "__main__":
     unittest.main()

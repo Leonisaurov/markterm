@@ -233,7 +233,7 @@ static void test_speed_option(void) {
     vt_feed(vt, "\x1b]9901;FAST\x07", strlen("\x1b]9901;FAST\x07"));
     assert(vt->marks[0].cps == 10);
     for (int i = 0; i < 40; i++) vt_tick(vt);
-    assert(vt->marks[0].pos == 9); /* -1 + 10 cells */
+    assert(vt->marks[0].pos == 10); /* 10 cells at 10 cps */
     puts("speed option OK");
 }
 
