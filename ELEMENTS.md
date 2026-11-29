@@ -1,0 +1,25 @@
+# Elementos propuestos (registro de diseño)
+
+Todos los elementos se registran con una secuencia OSC privada y se renderizan
+como overlay anclado a un `line_id` estable. Ninguno modifica el modelo VT
+subyacente; el terminal anfitrión sigue viendo ANSI corriente.
+
+| Elemento | Escape | Semántica | Interacción | Prioridad |
+|---|---|---|---|---|
+| `<mark>` | `OSC 9901;<texto> BEL` | texto que se desplaza y reaparece | salida pura | implementado |
+| limpiar | `OSC 9902 BEL` | borra marks/separadores | salida pura | implementado |
+| `<hr>` | `OSC 9903 BEL` | línea blanca a todo lo ancho | salida pura | implementado |
+| velocidad | `OSC 9904;<cps> BEL` | cps por defecto (1..60) | salida pura | implementado |
+| `<a>` | `OSC 9905;<url>;<label> BEL` | run subrayado anclado a línea; emite `OSC 8` al host | clic → `OSC 52` al portapapeles; **no captura teclado** | 1 |
+| `<progress>` | `OSC 9907;<id>;<0..100> BEL` | barra reutilizando `VtMark` | salida pura, riesgo cero | 2 |
+| `<button>` | `OSC 9908;<id>;<label> BEL`, `OSC 9909;<id>;<0/1> BEL` | región clicable; enable/disable | clic → `OSC 9910;<id>;click BEL` al hijo; **solo ratón**, Enter sigue a la shell | 3 |
+| `<details>` | `OSC 9913;<id>;<summary> BEL` | bloque plegable con `SGR 9906;<id>;<0/1>` | salida pura, coste medio | 4 |
+| `<input>` / `<dialog>` | `OSC 9911/9912;<id>;<prompt> BEL` | modal que captura entrada hasta CR/ESC | **diferir**: rompe `read -e` e historial salvo protocolo negociado `OSC 9914;<id>;begin/end` + timeout | 5 |
+
+## Reglas para cualquier elemento nuevo
+
+1. No capturar teclado salvo protocolo modal explícito y negociado.
+2. El escape code se consume en el puente; nunca se reenvía al TTY real tal cual.
+3. El overlay se ancla a `line_id`, no a fila, para sobrevivir al scrollback.
+4. La interacción de ratón se reenvía al hijo como OSC propio vía `vt.reply`.
+5. Todo elemento debe tener test unitario de parser y test E2E de render.

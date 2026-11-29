@@ -33,6 +33,7 @@ typedef struct {
     char seq[32];
     size_t len;
     int mouse_bytes; /* remaining bytes of an X10 mouse report */
+    bool mouse_forward;
 } Input;
 
 static void vt_reply(const char* data, size_t len, void* ctx) {
@@ -48,7 +49,11 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
             if (button == 64) vt_scroll(vt, 5);
             else if (button == 65) vt_scroll(vt, -5);
         }
+        if (in->mouse_forward && *forward_len < 4096) {
+            forward[(*forward_len)++] = (char)c;
+        }
         in->mouse_bytes--;
+        if (in->mouse_bytes == 0) in->mouse_forward = false;
         return;
     }
     if (in->in_esc) {
@@ -69,7 +74,14 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
 
             if (page_up || wheel_up) vt_scroll(vt, 5);
             else if (page_down || wheel_down) vt_scroll(vt, -5);
-            else if (x10_mouse) in->mouse_bytes = 3;
+            else if (x10_mouse) {
+                in->mouse_bytes = 3;
+                in->mouse_forward = true;
+                if (*forward_len + in->len < 4096) {
+                    memcpy(forward + *forward_len, in->seq, in->len);
+                    *forward_len += in->len;
+                }
+            }
             else {
                 vt_snap_to_bottom(vt);
                 if (strcmp(in->seq, "\x1b[200~") == 0) in->paste = true;
@@ -225,6 +237,14 @@ int main(int argc, char** argv) {
             ssize_t n = read(pty.master, buffer, sizeof(buffer));
             if (n > 0) {
                 vt_feed(&vt, buffer, (size_t)n);
+                if (vt_take_title(&vt)) {
+                    char title_buf[512];
+                    int len = snprintf(title_buf, sizeof(title_buf),
+                                       "\x1b]0;%s\x07", vt.title);
+                    if (len > 0) {
+                        ti_write_all(STDOUT_FILENO, title_buf, (size_t)len);
+                    }
+                }
             } else if (n == 0 || (n < 0 && errno != EINTR)) {
                 break;
             }

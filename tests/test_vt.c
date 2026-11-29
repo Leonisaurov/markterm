@@ -336,6 +336,72 @@ static void test_snap_to_bottom(void) {
     puts("snap to bottom OK");
 }
 
+static void test_parity_gaps(void) {
+    Vt* vt = make_vt(4, 10);
+    vt_feed(vt, "\x1b[38;5;196mA", strlen("\x1b[38;5;196mA"));
+    char* frame = vt_render(vt);
+    assert(strstr(frame, "\x1b[38;2;255;0;0m") != NULL);
+    free(frame);
+
+    vt = make_vt(4, 10);
+    vt_feed(vt, "\x1b[5n", 4);
+    assert(strcmp(reply_buffer, "\x1b[0n") == 0);
+
+    vt = make_vt(4, 10);
+    vt_feed(vt, "\x1b(BX", 4);
+    assert(vt_cell(vt, 0, 0) == 'X');
+
+    vt = make_vt(4, 10);
+    vt_feed(vt, "\x1b[?7l1234567890", strlen("\x1b[?7l1234567890"));
+    assert(vt_cursor_x(vt) == 9);
+    assert(vt_cell(vt, 0, 9) == '0');
+
+    vt = make_vt(4, 10);
+    vt_feed(vt, "\x1b[31m\x1b" "7" "\x1b[32m\x1b" "8A", 15);
+    frame = vt_render(vt);
+    assert(strstr(frame, "\x1b[38;2;205;0;0m") != NULL);
+    free(frame);
+
+    vt = make_vt(4, 10);
+    vt_feed(vt, "\x1b]0;titulo\x07", strlen("\x1b]0;titulo\x07"));
+    assert(vt_take_title(vt));
+    assert(!vt_take_title(vt));
+    assert(strcmp(vt_title(vt), "titulo") == 0);
+    puts("parity gaps OK");
+}
+
+static void test_combining(void) {
+    Vt* vt = make_vt(3, 20);
+    vt_feed(vt, "e\xcc\x81", 3);
+    assert(vt_cell(vt, 0, 0) == 'e');
+    assert(vt->cells[0][0].combining == 0x301);
+    char* frame = vt_render(vt);
+    assert(strstr(frame, "e\xcc\x81") != NULL);
+    free(frame);
+    puts("combining OK");
+}
+
+static void test_utf8_mark(void) {
+    Vt* vt = make_vt(3, 20);
+    vt_feed(vt, "\x1b]9901;\xc3\xa9\x07", strlen("\x1b]9901;\xc3\xa9\x07"));
+    for (int i = 0; i < 10; i++) vt_tick(vt);
+    char* frame = vt_render(vt);
+    assert(strstr(frame, "\xc3\xa9") != NULL);
+    free(frame);
+    puts("UTF-8 mark OK");
+}
+
+static void test_clear_scrollback_3j(void) {
+    Vt* vt = make_vt(3, 20);
+    vt_feed(vt, "a\nb\nc\nd\ne\n", strlen("a\nb\nc\nd\ne\n"));
+    assert(vt->hist_count > 0);
+    vt_feed(vt, "\x1b[3J", 4);
+    assert(vt->hist_count == 0);
+    vt_scroll(vt, 5);
+    assert(vt->view == 0);
+    puts("CSI 3J scrollback OK");
+}
+
 int main(void) {
     test_plain_text();
     test_sgr_colors_and_attributes();
@@ -356,6 +422,10 @@ int main(void) {
     test_clear_removes_marks();
     test_mark_reappears_in_scrollback();
     test_snap_to_bottom();
+    test_parity_gaps();
+    test_combining();
+    test_utf8_mark();
+    test_clear_scrollback_3j();
     puts("markterm vt OK");
     return 0;
 }

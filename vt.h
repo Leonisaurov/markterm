@@ -25,6 +25,7 @@
 
 typedef struct {
     uint32_t cp;
+    uint32_t combining; /* optional combining codepoint drawn on this cell */
     uint8_t fg[3];
     uint8_t bg[3];
     uint16_t attr;
@@ -38,6 +39,7 @@ typedef struct {
     int accum;    /* tick accumulator, 40 ticks per second */
     int len;
     char text[VT_MARK_TEXT];
+    uint32_t codepoints[VT_MARK_TEXT]; /* decoded UTF-8 codepoints */
     bool active;
     bool separator; /* full-width white line (<hr>) */
 } VtMark;
@@ -58,6 +60,10 @@ typedef struct {
     bool in_alt;
     bool cursor_visible;
     bool bracketed_paste;
+    bool autowrap;
+    bool origin;
+    bool title_dirty;
+    uint32_t last_cp;
     VtCell saved_cell;
     int saved_x, saved_y;
     int alt_x, alt_y;
@@ -96,6 +102,7 @@ void vt_scroll(Vt* vt, int delta);
 void vt_snap_to_bottom(Vt* vt); /* typing returns from scrollback to live screen */
 
 /* Test/debug accessors */
+bool vt_take_title(Vt* vt); /* consumes a pending host-title update */
 uint32_t vt_cell(const Vt* vt, int row, int col);
 uint16_t vt_cell_attr(const Vt* vt, int row, int col);
 int vt_cursor_x(const Vt* vt);

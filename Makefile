@@ -23,8 +23,14 @@ test: tests/test_vt markterm
 	./tests/test_vt
 	python3 -m unittest discover -s tests -p 'e2e.py' -v
 
+tests/bench_vt: tests/bench_vt.c vt.o
+	$(CC) $(CFLAGS) -O2 -I. tests/bench_vt.c vt.o -o $@
+
+bench: tests/bench_vt
+	./tests/bench_vt
+
 clean:
 	$(MAKE) -C $(TI_DIR) clean
-	rm -f $(OBJS) markterm tests/test_vt
+	rm -f $(OBJS) markterm tests/test_vt tests/bench_vt
 
-.PHONY: test clean
+.PHONY: test bench clean
