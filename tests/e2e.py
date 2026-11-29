@@ -826,14 +826,19 @@ class MarkTermTest(unittest.TestCase):
         def session(script):
             master, proc = self.spawn([], events=False)
             out = bytearray()
+            # Sincroniza con el shell: MARKTERM_READY solo aparece cuando el
+            # prompt ya acepta comandos (hope-free, sin depender del prompt).
+            os.write(master, b"echo MARKTERM_READY\n")
             deadline = time.monotonic() + 5
-            while not any("❯" in row for row in reconstruct(bytes(out))) and \
+            while "MARKTERM_READY" not in "\n".join(reconstruct(bytes(out))) and \
                     time.monotonic() < deadline:
                 out.extend(self.drain(master, 0.2))
-            if not any("❯" in row for row in reconstruct(bytes(out))):
-                out.extend(self.drain(master, 0.5))
             os.write(master, ("python3 scripts/%s\n" % script).encode())
-            out.extend(self.drain(master, 1.2))
+            deadline = time.monotonic() + 5
+            while not any("%" in row or "[" in row
+                          for row in reconstruct(bytes(out))) and \
+                    time.monotonic() < deadline:
+                out.extend(self.drain(master, 0.2))
 
             def click(needle):
                 deadline = time.monotonic() + 5
