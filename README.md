@@ -35,6 +35,27 @@ make demo     # pinta todos los elementos con pausas y abre una shell dentro
 ./markterm --version
 ```
 
+## Scripts por elemento
+
+Cada utilidad emite un elemento y, cuando tiene interacción, imprime lo que
+recibe del hijo. **Solo funcionan dentro de markterm** (exporta `MARKTERM=1`);
+fuera de él terminan con un mensaje explicativo.
+
+```sh
+./markterm python3 scripts/markterm-mark.py "Hola"
+./markterm python3 scripts/markterm-hr.py
+./markterm python3 scripts/markterm-speed.py 12
+./markterm python3 scripts/markterm-link.py https://example.com ENLACE
+./markterm python3 scripts/markterm-progress.py 1 10
+./markterm python3 scripts/markterm-progress-set.py 1 90
+./markterm python3 scripts/markterm-button.py 9 Pulsar "HECHO"
+./markterm python3 scripts/markterm-details.py 3 Resumen "cuerpo"
+./markterm python3 scripts/markterm-input.py 5 "Nombre:"
+./markterm python3 scripts/markterm-dialog.py 6 "¿Continuar?"
+```
+
+También puedes abrir `./markterm` y ejecutarlos desde su shell.
+
 ## The new escape code
 
 ```

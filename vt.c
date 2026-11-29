@@ -821,8 +821,17 @@ static void finish_osc(Vt* vt) {
     } else if (strncmp(vt->osc, "9907;", 5) == 0) {
         char* f[4];
         int n = osc_fields(vt->osc + 5, f, 4);
-        VtMark* m = alloc_element(vt, EL_PROGRESS, n > 1 ? atoi(f[0]) : 0);
-        if (m != NULL && n > 1) m->value = atoi(f[1]);
+        int id = n > 1 ? atoi(f[0]) : 0;
+        VtMark* m = find_element(vt, id);
+        if (m == NULL || m->kind != EL_PROGRESS) {
+            m = alloc_element(vt, EL_PROGRESS, id);
+        } else {
+            mark_dirty_for_line(vt, m->line_id);
+        }
+        if (m != NULL && n > 1) {
+            m->value = atoi(f[1]);
+            vt->dirty = true;
+        }
     } else if (strncmp(vt->osc, "9908;", 5) == 0) {
         char* f[4];
         int n = osc_fields(vt->osc + 5, f, 4);

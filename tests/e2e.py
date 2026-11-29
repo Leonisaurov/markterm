@@ -424,5 +424,63 @@ class MarkTermTest(unittest.TestCase):
             os.close(master)
 
 
+    def test_element_scripts(self):
+        master, proc = self.spawn(
+            ["python3", str(ROOT / "scripts" / "markterm-button.py"),
+             "9", "Pulsar", "HECHO"]
+        )
+        try:
+            self.drain(master, 0.5)
+            os.write(master, b"\x1b[<0;1;1M")
+            out = self.drain(master, 0.5)
+            rows = reconstruct(out)
+            self.assertTrue(any("ACCION: HECHO" in row for row in rows))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
+        master, proc = self.spawn(
+            ["python3", str(ROOT / "scripts" / "markterm-input.py"), "5", "Nombre:"]
+        )
+        try:
+            self.drain(master, 0.5)
+            os.write(master, b"ANA\r")
+            out = self.drain(master, 0.5)
+            rows = reconstruct(out)
+            self.assertTrue(any("ANA" in row for row in rows))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
+        master, proc = self.spawn(
+            ["sh", "-c",
+             "python3 scripts/markterm-progress.py 1 10; "
+             "sleep 0.3; python3 scripts/markterm-progress-set.py 1 90; sleep 1"]
+        )
+        try:
+            out = self.drain(master, 2.5)
+            rows = reconstruct(out)
+            self.assertTrue(any("90%" in row for row in rows))
+            self.assertFalse(any("10%" in row for row in rows))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
+    def test_scripts_require_markterm(self):
+        result = subprocess.run(
+            ["python3", str(ROOT / "scripts" / "markterm-mark.py"), "X"],
+            capture_output=True, text=True, cwd=str(ROOT),
+            env={k: v for k, v in os.environ.items() if k != "MARKTERM"},
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("markterm", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

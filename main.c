@@ -262,18 +262,20 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
+    setenv("MARKTERM", "1", 1);  // scripts can detect the private escape environment
     char* shell = getenv("SHELL");
     if (shell == NULL || shell[0] == '\0') shell = "/bin/sh";
-    char* cmd[] = {"bash", "-l", NULL, NULL};
-    if (strcmp(shell, "/bin/bash") != 0 && strcmp(shell, "bash") != 0) {
-        cmd[0] = shell;
-        cmd[1] = NULL;
-    }
     int argi = demo ? 2 : 1;
+    char** cmd;
     if (argc > argi) {
-        cmd[0] = argv[argi];
-        cmd[1] = argc > argi + 1 ? argv[argi + 1] : NULL;
-        if (argc > argi + 2) cmd[2] = argv[argi + 2];
+        cmd = calloc((size_t)(argc - argi + 1), sizeof(char*));
+        for (int i = argi; i < argc; i++) cmd[i - argi] = argv[i];
+    } else {
+        cmd = calloc(3, sizeof(char*));
+        cmd[0] = shell;
+        if (strcmp(shell, "/bin/bash") == 0 || strcmp(shell, "bash") == 0) {
+            cmd[1] = "-l";
+        }
     }
     if (ti_pty_spawn(&pty, cmd) == -1) {
         perror("ti_pty_spawn");
