@@ -633,8 +633,10 @@ void vt_scroll(Vt* vt, int delta) {
     if (vt->view < 0) vt->view = 0;
     if (vt->view > vt->hist_count) vt->view = vt->hist_count;
     if (vt->view != before) {
+        // No full clear here: the differential renderer already compares
+        // against the previously displayed view and only rewrites changed
+        // cells. Clearing produced huge bursts and visible corruption.
         vt->dirty = true;
-        vt->force_redraw = true;
     }
 }
 

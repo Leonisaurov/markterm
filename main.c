@@ -186,7 +186,7 @@ int main(int argc, char** argv) {
     ti_write_all(STDOUT_FILENO, "\x1b[s", 3);
     // Ask the host terminal to send wheel events to us instead of scrolling
     // its own scrollback. SGR (1006) is the modern, unambiguous format.
-    const char* mouse_on = "\x1b[?1000h\x1b[?1006h";
+    const char* mouse_on = "\x1b[?1000h\x1b[?1006h\x1b[?7l";
     ti_write_all(STDOUT_FILENO, mouse_on, strlen(mouse_on));
     const char* enter = "\x1b[?1049h\x1b[2J\x1b[H";
     ti_write_all(STDOUT_FILENO, enter, strlen(enter));
@@ -256,7 +256,7 @@ int main(int argc, char** argv) {
 
     // Leave the alternate screen and give the host its cursor back exactly
     // where it was, visible, with default attributes.
-    const char* mouse_off = "\x1b[?1000l\x1b[?1006l";
+    const char* mouse_off = "\x1b[?7h\x1b[?1000l\x1b[?1006l";
     ti_write_all(STDOUT_FILENO, mouse_off, strlen(mouse_off));
     const char* leave = "\x1b[?1049l\x1b[0m\x1b[u\x1b[?25h";
     ti_write_all(STDOUT_FILENO, leave, strlen(leave));
