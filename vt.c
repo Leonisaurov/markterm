@@ -1203,7 +1203,8 @@ static void run_single_action(Vt* vt, char* action) {
             vt->dirty = true;
         }
     } else if ((strcmp(f[0], "dialog") == 0 || strcmp(f[0], "input") == 0) && n > 2) {
-        index_down(vt);
+        // A modal is an overlay, not a line of output: advancing the VT row
+        // here would leave the host cursor one line below the shell prompt.
         int kind = strcmp(f[0], "dialog") == 0 ? EL_DIALOG : EL_INPUT;
         VtMark* m = alloc_element(vt, kind, atoi(f[1]));
         if (m != NULL) {

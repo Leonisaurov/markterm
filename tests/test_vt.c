@@ -680,6 +680,20 @@ static void test_event_after_scroll(void) {
     puts("event after scroll OK");
 }
 
+static void test_modal_action_keeps_cursor_row(void) {
+    Vt* vt = make_vt(8, 60);
+    vt_feed(vt, "\x1b]9908;3;D;dialog|5;P?\x07",
+            strlen("\x1b]9908;3;D;dialog|5;P?\x07"));
+    int row = vt_cursor_y(vt);
+    assert(vt_element_click(vt, row, 0, 0));
+    assert(vt_cursor_y(vt) == row);  // el modal es overlay, no avanza fila
+    vt_modal_feed(vt, 'A');
+    vt_modal_feed(vt, '\r');
+    assert(vt_cursor_y(vt) == row);
+    free(vt_render(vt));
+    puts("modal action keeps cursor row OK");
+}
+
 static void test_events_off_by_default(void) {
     Vt* vt = make_vt(6, 60);
     vt->events_enabled = false;
@@ -788,6 +802,7 @@ int main(void) {
     test_event_rendering();
     test_event_after_scroll();
     test_events_off_by_default();
+    test_modal_action_keeps_cursor_row();
     test_action_chains();
     test_floating_modal_cleanup();
     puts("markterm vt OK");

@@ -50,6 +50,12 @@ def reconstruct(data):
     return ["".join(row).rstrip() for row in screen]
 
 
+def last_cursor(data):
+    """Última posición de cursor (1-based) emitida en un fragmento VT."""
+    matches = re.findall(rb"\x1b\[(\d+);(\d+)H", data)
+    return (int(matches[-1][0]), int(matches[-1][1])) if matches else None
+
+
 class MarkTermTest(unittest.TestCase):
     def spawn(self, args, events=True):
         master, slave = pty.openpty()
@@ -828,6 +834,7 @@ class MarkTermTest(unittest.TestCase):
                 out.extend(self.drain(master, 0.2))
             rows = reconstruct(bytes(out))
             r = next(i for i, row in enumerate(rows) if "[ Abrir dialogo ]" in row)
+            cursor_before = last_cursor(bytes(out))
             os.write(master, b"\x1b[<0;1;%dM" % (r + 1))
             opened = bytes(self.drain(master, 0.5))
             out.extend(opened)
@@ -841,6 +848,7 @@ class MarkTermTest(unittest.TestCase):
             self.assertIn("Continuar?", screen)
             self.assertIn(b"\x1b[48;2;255;255;255m", opened)  # campo resaltado
             self.assertIn(b"\x1b[2m", opened)                  # telón atenuado
+            self.assertEqual(last_cursor(opened), cursor_before)
 
             os.write(master, b"OK\r")
             closed = bytes(self.drain(master, 0.5))
@@ -849,6 +857,7 @@ class MarkTermTest(unittest.TestCase):
             self.assertIn("DIALOGO valor: OK", "\n".join(after))
             self.assertIn("[ Abrir dialogo ]", "\n".join(after))
             self.assertFalse(any("Continuar? OK" in row for row in after))
+            self.assertEqual(last_cursor(closed), cursor_before)
         finally:
             if proc.poll() is None:
                 proc.kill()
