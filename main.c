@@ -71,6 +71,7 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
             else if (page_down || wheel_down) vt_scroll(vt, -5);
             else if (x10_mouse) in->mouse_bytes = 3;
             else {
+                vt_snap_to_bottom(vt);
                 if (strcmp(in->seq, "\x1b[200~") == 0) in->paste = true;
                 else if (strcmp(in->seq, "\x1b[201~") == 0) in->paste = false;
                 if (*forward_len + in->len < 4096) {
@@ -84,6 +85,7 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
         return;
     }
     if (in->paste) {
+        vt_snap_to_bottom(vt);
         if (*forward_len < 4096) forward[(*forward_len)++] = (char)c;
         return;
     }
@@ -93,6 +95,7 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
         if (in->len < sizeof(in->seq) - 1) in->seq[in->len++] = (char)c;
         return;
     }
+    vt_snap_to_bottom(vt);
     if (*forward_len < 4096) forward[(*forward_len)++] = (char)c;
 }
 

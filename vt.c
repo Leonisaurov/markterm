@@ -627,6 +627,12 @@ static VtCell* row_at(Vt* vt, int r) {
     return vt->in_alt ? vt->alt[screen_row] : vt->cells[screen_row];
 }
 
+void vt_snap_to_bottom(Vt* vt) {
+    if (vt->view == 0) return;
+    vt->view = 0;
+    vt->dirty = true;
+}
+
 void vt_scroll(Vt* vt, int delta) {
     int before = vt->view;
     vt->view += delta;

@@ -93,6 +93,7 @@ void vt_feed(Vt* vt, const char* data, size_t len);
 void vt_tick(Vt* vt);
 char* vt_render(Vt* vt); /* malloc'd ANSI string; caller frees */
 void vt_scroll(Vt* vt, int delta);
+void vt_snap_to_bottom(Vt* vt); /* typing returns from scrollback to live screen */
 
 /* Test/debug accessors */
 uint32_t vt_cell(const Vt* vt, int row, int col);

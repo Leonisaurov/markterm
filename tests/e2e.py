@@ -200,6 +200,16 @@ class MarkTermTest(unittest.TestCase):
                 data += frame
             restored = reconstruct(bytes(data))
             self.assertEqual(restored, live)
+
+            # Typing while scrolled back returns to the live screen.
+            os.write(master, b"\x1b[5~")
+            data += self.drain(master, 0.25)
+            self.assertNotEqual(reconstruct(bytes(data)), live)
+            os.write(master, b"x")
+            data += self.drain(master, 0.2)
+            typed = reconstruct(bytes(data))
+            self.assertNotEqual(typed, scrolled)
+            self.assertTrue(any("x" in row for row in typed))
         finally:
             proc.kill()
             proc.wait()

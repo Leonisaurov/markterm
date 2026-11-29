@@ -321,6 +321,21 @@ static void test_mark_reappears_in_scrollback(void) {
     puts("mark in scrollback OK");
 }
 
+static void test_snap_to_bottom(void) {
+    Vt* vt = make_vt(3, 20);
+    vt_feed(vt, "a\nb\nc\nd\ne\n", strlen("a\nb\nc\nd\ne\n"));
+    vt_scroll(vt, 3);
+    assert(vt->view == 3);
+    char* scrolled = vt_render(vt);
+    vt_snap_to_bottom(vt);
+    assert(vt->view == 0);
+    char* bottom = vt_render(vt);
+    assert(strcmp(scrolled, bottom) != 0);
+    free(scrolled);
+    free(bottom);
+    puts("snap to bottom OK");
+}
+
 int main(void) {
     test_plain_text();
     test_sgr_colors_and_attributes();
@@ -340,6 +355,7 @@ int main(void) {
     test_separator();
     test_clear_removes_marks();
     test_mark_reappears_in_scrollback();
+    test_snap_to_bottom();
     puts("markterm vt OK");
     return 0;
 }

@@ -55,7 +55,9 @@ scrollback (modifier variants such as `CSI 5;2~` and mouse-wheel reports
 the shell as history commands. markterm enables SGR mouse reporting
 (`CSI ?1006h`) on the host terminal at startup and disables it on exit, so the
 wheel reaches the bridge instead of scrolling the host's own scrollback.
-Up/Down arrows are still forwarded: those remain shell history.
+Up/Down arrows are still forwarded: those remain shell history. Writing (or
+pasting) anything while scrolled back snaps the view back to the live bottom,
+as a normal terminal does.
 
 For example:
 
