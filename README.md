@@ -80,6 +80,19 @@ terminal. Las acciones internas (subir una barra, crear elementos, cerrar
 modales) siguen ejecutándose. Si quieres ver esos eventos para depurar, arranca
 con `MARKTERM_EVENTS=1 ./markterm`.
 
+### Selección de texto
+
+markterm captura el ratón para que los clics lleguen a los elementos. Para
+seleccionar texto, pulsa **F12**: desactiva la captura (`?1000l/1006l`) y el
+terminal anfitrión vuelve a manejar el ratón; vuelve a pulsar F12 para
+reactivar los clics. También puedes arrancar directamente sin captura:
+
+```sh
+MARKTERM_NO_MOUSE=1 ./markterm
+```
+
+En terminales que respetan Shift+arrastre también puedes seleccionar sin F12.
+
 `<input>` y `<dialog>` se dibujan como una **ventana flotante centrada**: borde
 redondeado, título, prompt y campo de entrada resaltado, con el resto de la
 pantalla atenuado. CR envía el valor y cierra la ventana; Esc la cancela. La
@@ -94,6 +107,7 @@ con los que se interactúa con el ratón; ninguno captura el teclado.
 Las acciones de un botón pueden encadenarse con `+` (un `+` literal se escribe
 `\+`) y crear otros elementos: `progress|<id>|<delta>`, `input|<id>|<prompt>`,
 `dialog|<id>|<prompt>`, `details|<id>|<summary>|<body>`, `link|<url>|<label>`,
+`progress|0|<delta>` (id 0 = última barra creada; permite varios toolbars),
 `mark|<texto>`, `hr`, `close|<id>`, `check|<id>`, `slider|<id>|<delta>`,
 `tab|<id>|<indice>`, `row|<id>|<indice>`, `select|<id>` y
 `toast|<texto>|<ticks>`. markterm las ejecuta internamente, sin scripts

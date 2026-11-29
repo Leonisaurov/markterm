@@ -20,6 +20,7 @@
 static bool quit_requested = false;
 static volatile sig_atomic_t resized = 1;
 static int active_master_fd = -1;
+static bool mouse_capture = true;
 
 /* Vt is ~5 MB (cells + alternate screen + scrollback + shadow). Keeping it
    static avoids a stack overflow on systems with a 1 MB stack limit. */
@@ -72,6 +73,8 @@ static void vt_reply(const char* data, size_t len, void* ctx) {
     int* master = ctx;
     ti_write_all(*master, data, len);
 }
+
+static void toggle_mouse_capture(void);
 
 static void process_input(Input* in, unsigned char c, Vt* vt,
                           char* forward, size_t* forward_len) {
@@ -153,6 +156,12 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
         // final broke every CSI/OSC sequence and forwarded them to the shell.
         if (c >= 0x40 && c <= 0x7e && c != '[' && c != ']') {
             in->seq[in->len] = '\0';
+            if (strcmp(in->seq, "\x1b[24~") == 0) {  // F12
+                toggle_mouse_capture();
+                in->in_esc = false;
+                in->len = 0;
+                return;
+            }
             // PageUp/PageDown with any modifier: ESC[5~ / ESC[6~ /
             // ESC[5;2~ ... Otherwise the child shell treats them as history.
             bool page_up = in->seq[0] == 27 && in->seq[1] == '[' &&
@@ -217,6 +226,15 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
     }
     vt_snap_to_bottom(vt);
     if (*forward_len < 4096) forward[(*forward_len)++] = (char)c;
+}
+
+// F12 alterna la captura de ratón. Con captura desactivada el terminal
+// anfitrión vuelve a manejar el ratón y se puede seleccionar texto.
+static void toggle_mouse_capture(void) {
+    mouse_capture = !mouse_capture;
+    const char* seq = mouse_capture ? "\x1b[?1000h\x1b[?1006h"
+                                    : "\x1b[?1000l\x1b[?1006l";
+    ti_write_all(STDOUT_FILENO, seq, strlen(seq));
 }
 
 static void draw(Vt* vt) {
@@ -328,7 +346,10 @@ int main(int argc, char** argv) {
     ti_write_all(STDOUT_FILENO, "\x1b[s", 3);
     // Ask the host terminal to send wheel events to us instead of scrolling
     // its own scrollback. SGR (1006) is the modern, unambiguous format.
-    const char* mouse_on = "\x1b[?1000h\x1b[?1006h\x1b[?7l";
+    const char* no_mouse = getenv("MARKTERM_NO_MOUSE");
+    if (no_mouse != NULL && strcmp(no_mouse, "1") == 0) mouse_capture = false;
+    const char* mouse_on = mouse_capture ? "\x1b[?1000h\x1b[?1006h\x1b[?7l"
+                                         : "\x1b[?7l";
     ti_write_all(STDOUT_FILENO, mouse_on, strlen(mouse_on));
     const char* enter = "\x1b[?1049h\x1b[2J\x1b[H";
     ti_write_all(STDOUT_FILENO, enter, strlen(enter));
@@ -437,7 +458,8 @@ int main(int argc, char** argv) {
 
     // Leave the alternate screen and give the host its cursor back exactly
     // where it was, visible, with default attributes.
-    const char* mouse_off = "\x1b[?7h\x1b[?1000l\x1b[?1006l";
+    const char* mouse_off = mouse_capture ? "\x1b[?7h\x1b[?1000l\x1b[?1006l"
+                                          : "\x1b[?7h";
     ti_write_all(STDOUT_FILENO, mouse_off, strlen(mouse_off));
     const char* leave = "\x1b[?1049l\x1b[0m\x1b[u\x1b[?25h";
     ti_write_all(STDOUT_FILENO, leave, strlen(leave));

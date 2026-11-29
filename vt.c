@@ -76,8 +76,11 @@ static VtMark* place_inline_element(Vt* vt, int kind, int id);
 static int next_free_id(Vt* vt) {
     int id = vt->next_auto_id;
     if (vt->next_auto_id < INT_MAX) vt->next_auto_id++;
-    while (find_element(vt, id) != NULL && vt->next_auto_id < INT_MAX)
-        id = vt->next_auto_id++;
+    while (find_element(vt, id) != NULL) {
+        if (vt->next_auto_id < INT_MAX) id = vt->next_auto_id++;
+        else if (id > 1) id--;  /* saturado: busca hacia abajo, sin desbordar */
+        else return -1;         /* no hay id libre */
+    }
     return id;
 }
 static void show_event_ex(Vt* vt, int line_id, const char* text,
@@ -148,6 +151,7 @@ void vt_init(Vt* vt, int rows, int cols) {
     vt->cursor_shown_y = -1;
     vt->events_enabled = false;
     vt->next_auto_id = 100000;  /* lejos de los ids de usuario */
+    vt->last_progress_id = 0;
     for (int r = 0; r < VT_MAX_ROWS; r++) {
         for (int c = 0; c < VT_MAX_COLS; c++) clear_cell(&vt->cells[r][c]);
     }
@@ -984,11 +988,13 @@ static void finish_osc(Vt* vt) {
         // Crea siempre una barra nueva con id único (nunca colisiona).
         char* f[4];
         int n = osc_fields(vt->osc + 5, f, 4);
-        VtMark* m = alloc_element(vt, EL_PROGRESS, next_free_id(vt));
+        int id = next_free_id(vt);
+        VtMark* m = id < 0 ? NULL : alloc_element(vt, EL_PROGRESS, id);
         if (m != NULL && n > 0) {
             m->value = atoi(f[0]);
             if (m->value < 0) m->value = 0;
             if (m->value > 100) m->value = 100;
+            vt->last_progress_id = id;
             mark_dirty_for_line(vt, m->line_id);
             vt->dirty = true;
         }
@@ -1135,7 +1141,9 @@ static void finish_osc(Vt* vt) {
         if (m != NULL && n > 1) {
             set_element_text(m, f[1]);
             int ticks = n > 2 ? atoi(f[2]) : 40;
-            m->id = next_free_id(vt);
+            int tid = next_free_id(vt);
+            if (tid < 0) { m->active = false; return; }
+            m->id = tid;
             m->expiry = toast_expiry(vt, ticks);
             vt->toast_id = m->id;
             for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
@@ -1485,7 +1493,11 @@ static void run_single_action(Vt* vt, char* action) {
     char* f[5];
     int n = split_fields(action, '|', f, 5);
     if (strcmp(f[0], "progress") == 0 && n > 2) {
-        VtMark* bar = find_element(vt, atoi(f[1]));
+        // id 0 = la barra creada más recientemente (permite múltiples
+        // toolbars independientes sin conocer el id asignado).
+        int id = atoi(f[1]);
+        if (id == 0) id = vt->last_progress_id;
+        VtMark* bar = find_element(vt, id);
         if (bar != NULL && bar->kind == EL_PROGRESS) {
             int value = bar->value + atoi(f[2]);
             if (value < 0) value = 0;
@@ -1572,7 +1584,9 @@ static void run_single_action(Vt* vt, char* action) {
         if (m != NULL) {
             set_element_text(m, f[1]);
             int ticks = n > 2 ? atoi(f[2]) : 40;
-            m->id = next_free_id(vt);
+            int tid = next_free_id(vt);
+            if (tid < 0) { m->active = false; return; }
+            m->id = tid;
             m->expiry = toast_expiry(vt, ticks);
             vt->toast_id = m->id;
             for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);

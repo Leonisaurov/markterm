@@ -895,6 +895,36 @@ class MarkTermTest(unittest.TestCase):
         finally:
             finish(master, proc)
 
+    def test_two_toolbars_have_independent_bars_and_mouse_toggle(self):
+        master, proc = self.spawn([], events=False)
+        out = bytearray()
+        try:
+            self.drain(master, 0.8)
+            for _ in range(2):
+                os.write(master, b"python3 scripts/markterm-demo-toolbar.py\n")
+                out.extend(self.drain(master, 1.0))
+            bars = [row.strip() for row in reconstruct(bytes(out)) if "%" in row]
+            self.assertEqual(len(bars), 2)
+
+            pluses = [i for i, row in enumerate(reconstruct(bytes(out)))
+                      if "[ + ]" in row]
+            os.write(master, b"\x1b[<0;1;%dM" % (pluses[-1] + 1))
+            out.extend(self.drain(master, 0.5))
+            bars = [row.strip() for row in reconstruct(bytes(out)) if "%" in row]
+            self.assertIn("30%", bars[0])
+            self.assertIn("40%", bars[1])
+
+            os.write(master, b"\x1b[24~")  # F12
+            off = self.drain(master, 0.3)
+            self.assertIn(b"\x1b[?1000l", off)
+            os.write(master, b"\x1b[24~")
+            on = self.drain(master, 0.3)
+            self.assertIn(b"\x1b[?1000h", on)
+        finally:
+            if proc.poll() is None:
+                proc.kill(); proc.wait()
+            os.close(master)
+
     def test_link_url_visible_and_chain_keeps_prompt_aligned(self):
         # El enlace muestra su URL aunque MARKTERM_EVENTS esté apagado.
         master, proc = self.spawn([], events=False)

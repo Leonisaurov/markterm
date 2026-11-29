@@ -810,6 +810,19 @@ static void test_auto_ids_are_unique(void) {
     assert(vt->marks[a].value == 90);
     assert(vt->marks[b].value == 80);
     free(vt_render(vt));
+
+    // Saturación: con INT_MAX ocupado, busca un id libre hacia abajo.
+    vt = make_vt(6, 60);
+    vt->next_auto_id = INT_MAX;
+    vt_feed(vt, "\x1b]9907;2147483647;50\x07",
+            strlen("\x1b]9907;2147483647;50\x07"));
+    vt_feed(vt, "\x1b]9921;80\x07", strlen("\x1b]9921;80\x07"));
+    int found = 0;
+    for (int i = 0; i < VT_MAX_MARKS; i++) {
+        if (vt->marks[i].active && vt->marks[i].kind == EL_PROGRESS) found++;
+    }
+    assert(found == 2);
+    assert(vt->marks[0].id != vt->marks[1].id);
     puts("auto ids are unique OK");
 }
 

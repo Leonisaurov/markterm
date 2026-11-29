@@ -131,6 +131,7 @@ typedef struct {
     /* Floating toast overlay and the global tick counter. */
     int ticks;
     int next_auto_id;   /* ids únicos para elementos creados por markterm */
+    int last_progress_id;  /* barra creada más recientemente (id 0 en acciones) */
     int action_row;     /* fila del elemento que originó la acción */
     int toast_id;
     int toast_top, toast_left, toast_w, toast_h;
