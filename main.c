@@ -96,8 +96,11 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
     if (vt_modal_active(vt)) {
         if (in->modal_esc) {
             if (in->len < sizeof(in->seq) - 1) in->seq[in->len++] = (char)c;
-            if (c == '[' || c == 'O') in->modal_csi = true;
-            if (c == '[' || c == 'O' || (c >= 0x20 && c <= 0x3f)) return;
+            if (c == '[' || c == 'O') {
+                in->modal_csi = true;
+                return;
+            }
+            if (in->modal_csi && c >= 0x20 && c <= 0x3f) return;
             in->seq[in->len] = '\0';
             bool paste_start = strcmp(in->seq, "\x1b[200~") == 0;
             bool paste_end = strcmp(in->seq, "\x1b[201~") == 0;

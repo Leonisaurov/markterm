@@ -366,14 +366,14 @@ class MarkTermTest(unittest.TestCase):
             )
             try:
                 self.drain(master, 0.8)
-                os.write(master, b"\x1bZ")
+                os.write(master, b"\x1b5 Z")
                 os.write(master, b"END")
                 deadline = time.monotonic() + 3
                 while not out.exists() and time.monotonic() < deadline:
                     time.sleep(0.02)
                 self.assertTrue(out.exists())
                 data = out.read_bytes()
-                self.assertIn(b"Z", data)
+                self.assertIn(b"5 Z", data)
                 self.assertNotIn(b"\x1b]9911;4;", data)
             finally:
                 if proc.poll() is None:
