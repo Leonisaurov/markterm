@@ -134,6 +134,10 @@ void vt_init(Vt* vt, int rows, int cols) {
         for (int c = 0; c < VT_MAX_COLS; c++) clear_cell(&vt->cells[r][c]);
     }
     for (int c = 0; c < VT_MAX_COLS; c++) vt->tabs[c] = (c % 8 == 0 && c > 0) ? c : -1;
+    for (int r = 0; r < VT_MAX_ROWS; r++) {
+        vt->event_start[r] = -1;
+        vt->event_line[r] = -1;
+    }
     vt->state = S_GROUND;
 }
 
@@ -168,7 +172,10 @@ static void erase(Vt* vt, int r1, int r2, int c1, int c2) {
 static void scroll_region(Vt* vt, int count, bool up) {
     if (count <= 0 || vt->bottom <= vt->top) return;
 
-    for (int r = vt->top; r <= vt->bottom; r++) mark_dirty(vt, r);
+    for (int r = vt->top; r <= vt->bottom; r++) {
+        mark_dirty(vt, r);
+        vt->event_line[r] = -1;  // la fila física cambia de line_id
+    }
     for (int n = 0; n < count; n++) {
         // Each scrolled-off line keeps its identity in the scrollback.
         if (up && !vt->in_alt && vt->top == 0) {
@@ -1111,14 +1118,26 @@ static void show_event(Vt* vt, int line_id, const char* text, int start_col) {
         if (line_id_at(vt, r) == line_id) { row = r; break; }
     }
     if (row < 0) return;
-    size_t n = strlen(text);
-    int col = n < (size_t)vt->cols ? vt->cols - (int)n - 1 : 0;
+
+    uint32_t glyphs[VT_MARK_TEXT];
+    int count = decode_utf8(text, glyphs, VT_MARK_TEXT);
+    int col = count < vt->cols ? vt->cols - count - 1 : 0;
     VtCell* cells = vt->in_alt ? vt->alt[row] : vt->cells[row];
-    for (int c = col; c < vt->cols && text[c - col] != '\0'; c++) {
-        blank_cell(vt, &cells[c]);
-        cells[c].cp = (unsigned char)text[c - col];
-        cells[c].attr |= VT_ATTR_BOLD;
+
+    // Clear from the start of the previous event as well: a shorter event
+    // must not leave the tail of a longer one behind.
+    int from = (vt->event_line[row] == line_id && vt->event_start[row] >= 0)
+                   ? vt->event_start[row] : col;
+    if (from > col) from = col;
+    for (int c = from; c < vt->cols; c++) clear_cell(&cells[c]);
+
+    for (int k = 0; k < count && col + k < vt->cols; k++) {
+        blank_cell(vt, &cells[col + k]);
+        cells[col + k].cp = glyphs[k];
+        cells[col + k].attr |= VT_ATTR_BOLD;
     }
+    vt->event_start[row] = col;
+    vt->event_line[row] = line_id;
     mark_dirty(vt, row);
     vt->dirty = true;
 }
@@ -1149,8 +1168,6 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
 
     if (m->kind == EL_LINK) {
         char out[VT_MARK_TEXT + 32];
-        int n = snprintf(out, sizeof(out), "\x1b]9905;%s\x07", m->url);
-        if (n > 0) reply(vt, out, (size_t)n);
         snprintf(out, sizeof(out), "URL: %s", m->url);
         show_event(vt, m->line_id, out, m->len + 2);
         return true;
@@ -1158,8 +1175,6 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
     if (m->kind == EL_BUTTON) {
         if (!m->value) return false;
         char out[VT_MARK_TEXT + 64];
-        int n = snprintf(out, sizeof(out), "\x1b]9910;%d;click\x07", m->id);
-        if (n > 0) reply(vt, out, (size_t)n);
         run_action(vt, m->body);
         snprintf(out, sizeof(out), "BOTON %d: %s", m->id,
                  m->body[0] ? m->body : "click");
@@ -1199,10 +1214,8 @@ void vt_modal_feed(Vt* vt, unsigned char c) {
 
     if (c == '\r' || c == '\n') {
         char out[VT_MARK_TEXT + 64];
-        int n = snprintf(out, sizeof(out), "\x1b]%d;%d;%s\x07",
-                         vt->modal_kind == EL_INPUT ? 9911 : 9912,
-                         vt->modal_id, vt->modal_value);
-        if (n > 0) reply(vt, out, (size_t)n);
+        // No OSC reply to the child: the shell would treat it as ordinary
+        // keystrokes. markterm owns the event and renders it on the element.
         snprintf(out, sizeof(out), "%s %s: %s",
                  vt->modal_kind == EL_INPUT ? "INPUT" : "DIALOGO",
                  "valor", vt->modal_value);

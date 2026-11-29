@@ -538,7 +538,7 @@ static void test_elements(void) {
     assert(strstr(host, "\x1b]8;;https://x") != NULL);
     assert(vt_element_at(vt, 0, 0) >= 0);
     assert(vt_element_click(vt, 0, 0, 0));
-    assert(strstr(reply_buffer, "\x1b]9905;https://x") != NULL);
+    assert(reply_buffer[0] == '\0');  // el evento se queda en markterm
 
     // Long url+label must still end with the OSC 8 reset.
     vt = make_vt(6, 60);
@@ -565,7 +565,7 @@ static void test_elements(void) {
     assert(strstr(frame, "[ OK ]") != NULL);
     free(frame);
     assert(vt_element_click(vt, 0, 1, 0));
-    assert(strcmp(reply_buffer, "\x1b]9910;2;click\x07") == 0);
+    assert(reply_buffer[0] == '\0');
 
     vt = make_vt(6, 60);
     vt_feed(vt, "\x1b]9913;3;Titulo;Cuerpo\x07", strlen("\x1b]9913;3;Titulo;Cuerpo\x07"));
@@ -586,14 +586,14 @@ static void test_elements(void) {
     vt_modal_feed(vt, 'B');
     vt_modal_feed(vt, '\r');
     assert(!vt_modal_active(vt));
-    assert(strcmp(reply_buffer, "\x1b]9911;4;AB\x07") == 0);
+    assert(reply_buffer[0] == '\0');  // markterm owns the event, no OSC eco
 
     reply_buffer[0] = '\0';
     vt = make_vt(6, 60);
     vt_feed(vt, "\x1b]9912;5;Clave:\x07", strlen("\x1b]9912;5;Clave:\x07"));
     vt_modal_feed(vt, 'X');
     vt_modal_feed(vt, '\r');
-    assert(strstr(reply_buffer, "\x1b]9912;5;X\x07") != NULL);
+    assert(reply_buffer[0] == '\0');
 
     reply_buffer[0] = '\0';
     vt = make_vt(6, 60);
@@ -625,8 +625,58 @@ static void test_elements(void) {
     vt_feed(vt, "\x1b]9908;1;A\x07\x1b]9908;2;B\x07",
             strlen("\x1b]9908;1;A\x07\x1b]9908;2;B\x07"));
     assert(vt_element_click(vt, 0, 0, 0));
-    assert(strcmp(reply_buffer, "\x1b]9910;2;click\x07") == 0);
+    assert(reply_buffer[0] == '\0');
     puts("elements OK");
+}
+
+static void test_event_rendering(void) {
+    Vt* vt = make_vt(6, 60);
+    vt_feed(vt, "\x1b]9913;3;Resumen;cuerpo\x07",
+            strlen("\x1b]9913;3;Resumen;cuerpo\x07"));
+    assert(vt_element_click(vt, 0, 0, 0));
+    vt->force_redraw = true;
+    char* frame = vt_render(vt);
+    assert(strstr(frame, "DETALLES 3: expandido") != NULL);
+    free(frame);
+
+    assert(vt_element_click(vt, 0, 0, 0));
+    vt->force_redraw = true;
+    frame = vt_render(vt);
+    assert(strstr(frame, "DETALLES 3: plegado") != NULL);
+    assert(strstr(frame, "DEDETALLES") == NULL);
+    assert(strstr(frame, "expandido") == NULL);
+    free(frame);
+
+    vt = make_vt(6, 60);
+    vt_feed(vt, "\x1b]9908;7;P;caf\xc3\xa9\x07",
+            strlen("\x1b]9908;7;P;caf\xc3\xa9\x07"));
+    assert(vt_element_click(vt, 0, 0, 0));
+    vt->force_redraw = true;
+    frame = vt_render(vt);
+    assert(strstr(frame, "caf\xc3\xa9") != NULL);
+    assert(strstr(frame, "caf\xc3\x83\xc2\xa9") == NULL);
+    free(frame);
+    puts("event rendering OK");
+}
+
+static void test_event_after_scroll(void) {
+    Vt* vt = make_vt(6, 60);
+    vt_feed(vt, "\x1b]9905;https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;L\x07",
+            strlen("\x1b]9905;https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;L\x07"));
+    assert(vt_element_click(vt, 0, 0, 0));  // evento largo, col≈0
+
+    vt_feed(vt, "\n\n\n\n\n\n\n\n", 8);     // scroll: cambia el line_id de la fila
+    vt_feed(vt, "ABCDEFGHIJ\n", 11);
+    vt_feed(vt, "\x1b]9908;7;B;corto\x07",
+            strlen("\x1b]9908;7;B;corto\x07"));
+    int row = vt->cy;
+    assert(vt_element_click(vt, row, 0, 0));
+    vt->force_redraw = true;
+    char* frame = vt_render(vt);
+    assert(strstr(frame, "ABCDEFGHIJ") != NULL);
+    assert(strstr(frame, "BOTON 7: corto") != NULL);
+    free(frame);
+    puts("event after scroll OK");
 }
 
 int main(void) {
@@ -660,6 +710,8 @@ int main(void) {
     test_origin_save_restore();
     test_decrqss_literal_and_split();
     test_elements();
+    test_event_rendering();
+    test_event_after_scroll();
     puts("markterm vt OK");
     return 0;
 }

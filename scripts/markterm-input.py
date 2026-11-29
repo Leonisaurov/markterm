@@ -13,6 +13,7 @@ if len(args) < 2:
 
 os.write(1, b"\n")
 emit("9911;%s;%s" % (args[0], " ".join(args[1:])))
+os.write(1, b"\n")
 print("Input listo: escribe y Enter (Esc cancela)", flush=True)
 
 if listen:

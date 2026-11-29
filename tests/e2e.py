@@ -16,22 +16,25 @@ ROWS, COLS = 24, 80
 
 def reconstruct(data):
     """Minimal VT renderer: returns the 24 host rows after applying `data`."""
+    if isinstance(data, bytearray):
+        data = bytes(data)
+    text = data.decode("utf-8", errors="replace")
     screen = [[" "] * COLS for _ in range(ROWS)]
     r = c = 0
     i = 0
-    while i < len(data):
-        if data[i] == 27 and i + 1 < len(data) and data[i + 1] == 0x5D:
-            j = data.find(b"\x07", i + 2)
-            i = j + 1 if j >= 0 else len(data)
+    while i < len(text):
+        if text[i] == "\x1b" and i + 1 < len(text) and text[i + 1] == "]":
+            j = text.find("\x07", i + 2)
+            i = j + 1 if j >= 0 else len(text)
             continue
-        if data[i] == 27 and i + 1 < len(data) and data[i + 1] == 0x5B:
+        if text[i] == "\x1b" and i + 1 < len(text) and text[i + 1] == "[":
             j = i + 2
-            while j < len(data) and not (0x40 <= data[j] <= 0x7E):
+            while j < len(text) and not ("@" <= text[j] <= "~"):
                 j += 1
-            if j >= len(data):
+            if j >= len(text):
                 break
-            seq = data[i + 2:j].decode("utf-8", errors="ignore")
-            final = chr(data[j])
+            seq = text[i + 2:j]
+            final = text[j]
             if final == "H":
                 parts = seq.split(";")
                 r = min(int(parts[0] or 1) - 1, ROWS - 1)
@@ -41,7 +44,7 @@ def reconstruct(data):
             i = j + 1
             continue
         if 0 <= r < ROWS and 0 <= c < COLS:
-            screen[r][c] = chr(data[i])
+            screen[r][c] = text[i]
         c += 1
         i += 1
     return ["".join(row).rstrip() for row in screen]
@@ -350,9 +353,10 @@ class MarkTermTest(unittest.TestCase):
                 while not out.exists() and time.monotonic() < deadline:
                     time.sleep(0.02)
                 self.assertTrue(out.exists())
-                data = out.read_bytes()
-                self.assertIn(b"\x1b]9911;4;AB\x07", data)
-                self.assertIn(b"\x1b]9910;2;click\x07", data)
+                out.read_bytes()  # el hijo solo recibe el texto, no OSC
+                final = "\n".join(reconstruct(output))
+                self.assertIn("INPUT valor: AB", final)
+                self.assertIn("BOTON 2:", final)
             finally:
                 if proc.poll() is None:
                     proc.kill()
@@ -393,16 +397,18 @@ class MarkTermTest(unittest.TestCase):
             master, proc = self.spawn(
                 ["python3", str(ROOT / "tests" / "elements_probe.py"), str(out)]
             )
+            output = bytearray()
             try:
-                self.drain(master, 0.8)
+                output += self.drain(master, 0.8)
                 os.write(master, b"\x1b[M !#")  # press at row 3, col 1
+                output += self.drain(master, 0.3)
                 os.write(master, b"\r")          # submit the modal
                 os.write(master, b"END")
                 deadline = time.monotonic() + 3
                 while not out.exists() and time.monotonic() < deadline:
                     time.sleep(0.02)
                 self.assertTrue(out.exists())
-                self.assertIn(b"\x1b]9910;2;click\x07", out.read_bytes())
+                self.assertIn(b"BOTON 2:", bytes(output))
             finally:
                 if proc.poll() is None:
                     proc.kill()
@@ -469,9 +475,10 @@ class MarkTermTest(unittest.TestCase):
         )
         try:
             out = self.drain(master, 2.5)
-            rows = reconstruct(out)
-            self.assertTrue(any("90%" in row for row in rows))
-            self.assertFalse(any("10%" in row for row in rows))
+            bars = [row for row in reconstruct(out) if row.startswith("[--")
+                    or row.startswith("[##")]
+            self.assertTrue(any("90%" in row for row in bars))
+            self.assertFalse(any("10%" in row for row in bars))
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -576,7 +583,7 @@ class MarkTermTest(unittest.TestCase):
             # Link and details are handled by markterm itself.
             # El anuncio OSC 8 del host dibuja la etiqueta una fila arriba;
             # el enlace real está en la fila siguiente.
-            link_out = click("ENLACE", exact=True, row_offset=1)
+            link_out = click("ENLACE", exact=True)
             self.assertIn("URL: https://x", "\n".join(reconstruct(out + link_out)))
 
             details_out = click("> T")
@@ -596,6 +603,84 @@ class MarkTermTest(unittest.TestCase):
             os.write(master, b"ANA\r")
             input_out = self.drain(master, 0.5)
             self.assertIn("ANA", "\n".join(reconstruct(input_out)))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
+
+    def test_all_elements_solid_system(self):
+        master, proc = self.spawn(["bash", "--norc", "-i"])
+        all_out = bytearray()
+        try:
+            self.drain(master, 0.8)
+
+            def run(command, wait=0.5):
+                os.write(master, (command + "\n").encode())
+                all_out.extend(self.drain(master, wait))
+
+            for command in (
+                "python3 scripts/markterm-mark.py HOLA",
+                "python3 scripts/markterm-hr.py",
+                "python3 scripts/markterm-link.py https://x ENLACE",
+                "python3 scripts/markterm-progress.py 1 0",
+                "python3 scripts/markterm-button.py 9 Subir progress:1:10",
+                "python3 scripts/markterm-details.py 3 T cuerpo",
+            ):
+                run(command)
+
+            rows = reconstruct(bytes(all_out))
+            joined = "\n".join(rows)
+            for label in ("HOLA", "ENLACE", "[--------------------] 0%",
+                          "[ Subir ]", "> T"):
+                self.assertIn(label, joined)
+
+            def row_of(needle):
+                for i, row in enumerate(rows):
+                    if row.strip() == needle or row.startswith(needle):
+                        return i
+                raise AssertionError("fila no encontrada: %s" % needle)
+
+            def click_at(needle, offset=0):
+                nonlocal rows
+                rows = reconstruct(bytes(all_out))
+                r = row_of(needle) + offset
+                os.write(master, b"\x1b[<0;1;%dM" % (r + 1))
+                all_out.extend(self.drain(master, 0.35))
+
+            click_at("ENLACE")
+            self.assertIn("URL: https://x",
+                          "\n".join(reconstruct(bytes(all_out))))
+            click_at("[ Subir ]")
+            click_at("> T")
+            click_at("v T - cuerpo")  # plegar de nuevo
+            folded = "\n".join(reconstruct(bytes(all_out)))
+            self.assertIn("DETALLES 3: plegado", folded)
+            self.assertNotIn("DEDETALLES", folded)
+            self.assertNotIn("expandido", folded)
+
+            run("python3 scripts/markterm-button.py 7 P café", 0.6)
+            click_at("[ P ]")
+            accented = "\n".join(reconstruct(bytes(all_out)))
+            self.assertIn("BOTON 7: café", accented)
+            self.assertNotIn("cafÃ", accented)
+
+            # Modales: markterm captura y muestra el valor, sin eco en la shell.
+            run("python3 scripts/markterm-dialog.py 6 Continuar?", 0.6)
+            os.write(master, b"SI\r")
+            all_out.extend(self.drain(master, 0.4))
+            run("python3 scripts/markterm-input.py 5 Nombre:", 0.6)
+            os.write(master, b"ANA\r")
+            all_out.extend(self.drain(master, 0.4))
+
+            final = "\n".join(reconstruct(bytes(all_out)))
+            for event in ("BOTON 9: progress:1:10",
+                          "DETALLES 3: plegado", "DIALOGO valor: SI",
+                          "INPUT valor: ANA", "10%"):
+                self.assertIn(event, final)
+            for artifact in ("9912;6;SI", "9911;5;ANA", "bash: 9912"):
+                self.assertNotIn(artifact, final)
         finally:
             if proc.poll() is None:
                 proc.kill()

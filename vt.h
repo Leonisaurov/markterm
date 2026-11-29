@@ -85,6 +85,8 @@ typedef struct {
     bool origin;
     bool title_dirty;
     bool dirty_rows[VT_MAX_ROWS];
+    int event_start[VT_MAX_ROWS];
+    int event_line[VT_MAX_ROWS];
     unsigned int mouse_modes;
     int modify_other_keys;
     bool focused;

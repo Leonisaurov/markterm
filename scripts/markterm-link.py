@@ -14,6 +14,7 @@ if len(args) < 2:
 url, label = args[0], " ".join(args[1:])
 os.write(1, b"\n")
 emit("9905;%s;%s" % (url, label))
+os.write(1, b"\n")
 print("Enlace listo: %s" % label, flush=True)
 
 if listen:

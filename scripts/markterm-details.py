@@ -10,4 +10,5 @@ if len(sys.argv) < 4:
     raise SystemExit("uso: markterm-details.py <id> <resumen> <cuerpo>")
 os.write(1, b"\n")
 emit("9913;%s;%s;%s" % (sys.argv[1], sys.argv[2], " ".join(sys.argv[3:])))
+os.write(1, b"\n")
 print("Haz clic en el resumen para expandirlo.", flush=True)
