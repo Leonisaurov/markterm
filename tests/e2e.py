@@ -767,6 +767,74 @@ class MarkTermTest(unittest.TestCase):
             finish(master, proc)
 
 
+    def test_new_element_combined_demos(self):
+        def session(script):
+            master, proc = self.spawn([], events=False)
+            out = bytearray()
+            self.drain(master, 0.8)
+            os.write(master, ("python3 scripts/%s\n" % script).encode())
+            out.extend(self.drain(master, 1.0))
+
+            def click(needle):
+                deadline = time.monotonic() + 3
+                while True:
+                    rows = reconstruct(bytes(out))
+                    hit = next((i for i, row in enumerate(rows) if needle in row), None)
+                    if hit is not None:
+                        break
+                    if time.monotonic() > deadline:
+                        self.fail("no apareció %r" % needle)
+                    out.extend(self.drain(master, 0.2))
+                os.write(master, b"\x1b[<0;1;%dM" % (hit + 1))
+                out.extend(self.drain(master, 0.5))
+                return reconstruct(bytes(out))
+
+            return master, proc, out, click
+
+        def finish(master, proc):
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
+        # Formulario: checkbox dispara toast, botón sube la barra.
+        master, proc, out, click = session("markterm-demo-form.py")
+        try:
+            joined = "\n".join(reconstruct(bytes(out)))
+            self.assertIn("[ ] Acepto", joined)
+            self.assertIn("[ Pais: ES v ]", joined)
+            click("[ ] Acepto")
+            self.assertTrue(any("╭" in row for row in reconstruct(bytes(out))))
+            click("[ Subir ]")
+            self.assertTrue(any("30%" in row for row in reconstruct(bytes(out))))
+        finally:
+            finish(master, proc)
+
+        # Dashboard: un botón encadena tabs, fila, barra y toast.
+        master, proc, out, click = session("markterm-demo-dashboard.py")
+        try:
+            joined = "\n".join(reconstruct(bytes(out)))
+            self.assertIn("[Resumen]", joined)
+            self.assertIn("SRV1", joined)
+            after = click("[ Refrescar ]")
+            joined = "\n".join(after)
+            self.assertIn("[Detalles]", joined)
+            self.assertIn(">SRV2", joined)
+            self.assertTrue(any("80%" in row for row in after))
+        finally:
+            finish(master, proc)
+
+        # Ajustes: checkbox encadena checkbox y aplicar muestra toast.
+        master, proc, out, click = session("markterm-demo-settings.py")
+        try:
+            joined = "\n".join(reconstruct(bytes(out)))
+            self.assertIn("[x] Activo", joined)
+            click("[ ] Sonido")
+            after = click("[ Aplicar ]")
+            self.assertTrue(any("╭" in row for row in after))
+        finally:
+            finish(master, proc)
+
     def test_exit_closes_markterm_with_active_elements(self):
         master, proc = self.spawn([], events=False)
         try:

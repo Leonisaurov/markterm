@@ -46,6 +46,12 @@ typedef enum {
     EL_DETAILS,
     EL_INPUT,
     EL_DIALOG,
+    EL_CHECKBOX,
+    EL_SELECT,
+    EL_TABS,
+    EL_TOAST,
+    EL_TABLE,
+    EL_SLIDER,
 } VtElementKind;
 
 typedef struct {
@@ -53,7 +59,9 @@ typedef struct {
     int line_id;  /* stable line identity, survives scrolling */
     int kind;     /* VtElementKind */
     int id;
-    int value;    /* progress %, enabled, expanded */
+    int value;    /* progress %, enabled, expanded, active tab, slider */
+    int max;      /* slider maximum */
+    int expiry;   /* toast: tick at which it disappears */
     int pos;
     int cps;      /* cells per second */
     int accum;    /* tick accumulator, 40 ticks per second */
@@ -112,12 +120,20 @@ typedef struct {
     char modal_prompt[VT_MARK_TEXT];
     char modal_value[VT_MARK_TEXT];
     size_t modal_len;
+    int modal_sel;   /* select: índice de opción elegida */
 
     /* Floating modal overlay (drawn above the normal screen). */
     int modal_top, modal_left, modal_w, modal_h;
     int modal_painted_top, modal_painted_h;
     uint32_t modal_cps[6][VT_MAX_COLS];
     uint16_t modal_attrs[6][VT_MAX_COLS];
+
+    /* Floating toast overlay and the global tick counter. */
+    int ticks;
+    int toast_id;
+    int toast_top, toast_left, toast_w, toast_h;
+    uint32_t toast_cps[3][VT_MAX_COLS];
+    uint16_t toast_attrs[3][VT_MAX_COLS];
 
     /* Element events are rendered only when explicitly enabled. */
     bool events_enabled;

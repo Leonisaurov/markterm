@@ -63,6 +63,12 @@ $ python3 scripts/markterm-button.py 9 Pulsar "HECHO"
 $ python3 scripts/markterm-details.py 3 Resumen "cuerpo"
 $ python3 scripts/markterm-input.py 5 "Nombre:"
 $ python3 scripts/markterm-dialog.py 6 "¿Continuar?"
+$ python3 scripts/markterm-checkbox.py 1 Aceptar 'toast|OK|40' 0
+$ python3 scripts/markterm-select.py 2 Color 'Rojo|Verde|Azul' 0
+$ python3 scripts/markterm-tabs.py 3 'Uno|Dos' 'texto1|texto2' 0
+$ python3 scripts/markterm-toast.py 4 Aviso 60
+$ python3 scripts/markterm-table.py 5 'Nombre|Edad' 'Ana|30' 'Luis|40'
+$ python3 scripts/markterm-slider.py 6 Volumen 50 100
 ```
 
 Cada script solo **registra** el elemento y termina; el elemento queda vivo en
@@ -79,11 +85,18 @@ pantalla atenuado. CR envía el valor y cierra la ventana; Esc la cancela. La
 ventana no se pisa con el prompt: se superpone y, al cerrarse, reaparece el
 contenido anterior.
 
+`<select>` comparte la ventana flotante: clic para abrir, teclea `1..N` y Enter
+para elegir. El `<toast>` es una notificación flotante abajo a la derecha que se
+cierra sola. Checkbox, slider, tabs, tabla y enlace son componentes en línea
+con los que se interactúa con el ratón; ninguno captura el teclado.
+
 Las acciones de un botón pueden encadenarse con `+` (un `+` literal se escribe
 `\+`) y crear otros elementos: `progress|<id>|<delta>`, `input|<id>|<prompt>`,
 `dialog|<id>|<prompt>`, `details|<id>|<summary>|<body>`, `link|<url>|<label>`,
-`mark|<texto>`, `hr` y `close|<id>`. markterm las ejecuta internamente, sin
-scripts escuchando.
+`mark|<texto>`, `hr`, `close|<id>`, `check|<id>`, `slider|<id>|<delta>`,
+`tab|<id>|<indice>`, `row|<id>|<indice>`, `select|<id>` y
+`toast|<texto>|<ticks>`. markterm las ejecuta internamente, sin scripts
+escuchando.
 
 Muestras combinadas (ejecutarlas **dentro** de markterm):
 
@@ -92,6 +105,9 @@ $ python3 scripts/markterm-demo-progress-button.py   # barra + botón
 $ python3 scripts/markterm-demo-cascade.py           # botón -> diálogo
 $ python3 scripts/markterm-demo-chain.py             # botón -> details + mark
 $ python3 scripts/markterm-demo-toolbar.py           # barra, +, -, link, hr
+$ python3 scripts/markterm-demo-form.py              # checkbox + select + slider + toast
+$ python3 scripts/markterm-demo-dashboard.py         # tabs + tabla + barra + toast
+$ python3 scripts/markterm-demo-settings.py          # checkboxes encadenados + ajustes
 ```
 
 Ejemplo completo (barra + botón que la sube al hacer clic):

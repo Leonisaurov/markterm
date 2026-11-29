@@ -17,6 +17,12 @@ Estado: **todos implementados** (ronda `ebfdeb0` + commit de elementos). `✓` =
 | `<button>` | `OSC 9908;<id>;<label> BEL`, `OSC 9909;<id>;<0/1> BEL` | región clicable; enable/disable | clic → `OSC 9910;<id>;click BEL` al hijo; **solo ratón**, Enter sigue a la shell | 3 |
 | `<details>` | `OSC 9913;<id>;<summary> BEL` | bloque plegable con `SGR 9906;<id>;<0/1>` | salida pura, coste medio | 4 |
 | `<input>` / `<dialog>` | `OSC 9911/9912;<id>;<prompt> BEL` | modal flotante centrado, con borde y campo resaltado, que captura entrada hasta CR o ESC (cancela) | telón atenuado detrás; `OSC 9914;<id>;begin/end` abre/cierra; sin log por defecto (`MARKTERM_EVENTS=1` lo habilita); implementado | 5 |
+| `<checkbox>` | `OSC 9915;<id>;<label>;<action>;<0/1> BEL` | casilla `[x]/[ ]` con etiqueta | clic conmuta y ejecuta su acción | implementado |
+| `<select>` | `OSC 9916;<id>;<label>;<op1\|op2…>;<index> BEL` | valor en línea y menú flotante | clic abre; teclea `1..N` y Enter elige | implementado |
+| `<tabs>` | `OSC 9917;<id>;<tab1\|tab2…>;<body1\|body2…>;<index> BEL` | pestañas con panel activo | clic cambia de panel y ejecuta acción | implementado |
+| `<toast>` | `OSC 9918;<id>;<text>;<ticks> BEL` | notificación flotante abajo a la derecha | se autocierra al caducar (`vt_tick`) | implementado |
+| `<table>` | `OSC 9919;<id>;<header>;<row>… BEL` | cabecera y filas en una línea | clic selecciona la fila siguiente | implementado |
+| `<slider>` | `OSC 9920;<id>;<label>;<value>;<max> BEL` | barra con valor y etiqueta | clic en la barra ajusta y ejecuta acción | implementado |
 
 ## Reglas para cualquier elemento nuevo
 

@@ -800,6 +800,42 @@ static int osc_fields(char* s, char** out, int max) {
     return split_fields(s, ';', out, max);
 }
 
+// Copies the idx-th '|'-separated field into out. Returns false if absent.
+static bool pipe_field(const char* s, int idx, char* out, size_t cap) {
+    int cur = 0;
+    while (s != NULL && *s != '\0') {
+        const char* end = strchr(s, '|');
+        size_t len = end != NULL ? (size_t)(end - s) : strlen(s);
+        if (cur == idx) {
+            if (len >= cap) len = cap - 1;
+            memcpy(out, s, len);
+            out[len] = '\0';
+            return true;
+        }
+        cur++;
+        s = end != NULL ? end + 1 : NULL;
+    }
+    out[0] = '\0';
+    return false;
+}
+
+static void buf_add(char* dst, size_t* n, size_t cap, const char* s) {
+    while (*s != '\0' && *n + 1 < cap) dst[(*n)++] = *s++;
+    dst[*n] = '\0';
+}
+
+static void buf_ch(char* dst, size_t* n, size_t cap, char ch) {
+    if (*n + 1 < cap) dst[(*n)++] = ch;
+    dst[*n] = '\0';
+}
+
+static void buf_num(char* dst, size_t* n, size_t cap, int v) {
+    char tmp[16];
+    int len = snprintf(tmp, sizeof(tmp), "%d", v);
+    for (int i = 0; i < len && *n + 1 < cap; i++) dst[(*n)++] = tmp[i];
+    dst[*n] = '\0';
+}
+
 static void finish_osc(Vt* vt) {
     vt->osc[vt->olen] = '\0';
     if (strncmp(vt->osc, "9901;", 5) == 0) set_mark(vt, vt->osc + 5);
@@ -925,6 +961,116 @@ static void finish_osc(Vt* vt) {
                 vt->modal_len = 0;
                 dirty_modal_rows(vt);
             }
+        }
+    } else if (strncmp(vt->osc, "9915;", 5) == 0) {
+        // checkbox: id;label;action;state
+        char* f[5];
+        int n = osc_fields(vt->osc + 5, f, 5);
+        VtMark* m = find_element(vt, n > 1 ? atoi(f[0]) : 0);
+        if (m == NULL || m->kind != EL_CHECKBOX)
+            m = alloc_element(vt, EL_CHECKBOX, n > 1 ? atoi(f[0]) : 0);
+        if (m != NULL && n > 1) {
+            set_element_text(m, f[1]);
+            if (n > 2) {
+                size_t len = strlen(f[2]);
+                if (len >= sizeof(m->body)) len = sizeof(m->body) - 1;
+                memcpy(m->body, f[2], len);
+                m->body[len] = '\0';
+            }
+            m->value = n > 3 ? atoi(f[3]) : 0;
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strncmp(vt->osc, "9916;", 5) == 0) {
+        // select: id;label;opt1|opt2|...;selected
+        char* f[5];
+        int n = osc_fields(vt->osc + 5, f, 5);
+        VtMark* m = find_element(vt, n > 1 ? atoi(f[0]) : 0);
+        if (m == NULL || m->kind != EL_SELECT)
+            m = alloc_element(vt, EL_SELECT, n > 1 ? atoi(f[0]) : 0);
+        if (m != NULL && n > 2) {
+            set_element_text(m, f[1]);
+            size_t len = strlen(f[2]);
+            if (len >= sizeof(m->body)) len = sizeof(m->body) - 1;
+            memcpy(m->body, f[2], len);
+            m->body[len] = '\0';
+            m->value = n > 3 ? atoi(f[3]) : 0;
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strncmp(vt->osc, "9917;", 5) == 0) {
+        // tabs: id;tab1|tab2|...;body1|body2|...;active
+        char* f[5];
+        int n = osc_fields(vt->osc + 5, f, 5);
+        VtMark* m = find_element(vt, n > 1 ? atoi(f[0]) : 0);
+        if (m == NULL || m->kind != EL_TABS)
+            m = alloc_element(vt, EL_TABS, n > 1 ? atoi(f[0]) : 0);
+        if (m != NULL && n > 2) {
+            set_element_text(m, f[1]);
+            size_t len = strlen(f[2]);
+            if (len >= sizeof(m->body)) len = sizeof(m->body) - 1;
+            memcpy(m->body, f[2], len);
+            m->body[len] = '\0';
+            m->value = n > 3 ? atoi(f[3]) : 0;
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strncmp(vt->osc, "9918;", 5) == 0) {
+        // toast: id;text;ticks
+        char* f[4];
+        int n = osc_fields(vt->osc + 5, f, 4);
+        VtMark* m = alloc_element(vt, EL_TOAST, n > 1 ? atoi(f[0]) : 0);
+        if (m != NULL && n > 1) {
+            set_element_text(m, f[1]);
+            int ticks = n > 2 ? atoi(f[2]) : 40;
+            if (ticks < 1) ticks = 1;
+            if (ticks > 400) ticks = 400;
+            m->expiry = vt->ticks + ticks;
+            vt->toast_id = m->id;
+            for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
+            vt->dirty = true;
+        }
+    } else if (strncmp(vt->osc, "9919;", 5) == 0) {
+        // table: id;header|header;row|row;row|row  (rows separated by ';')
+        char* f[8];
+        int n = osc_fields(vt->osc + 5, f, 8);
+        VtMark* m = find_element(vt, n > 1 ? atoi(f[0]) : 0);
+        if (m == NULL || m->kind != EL_TABLE)
+            m = alloc_element(vt, EL_TABLE, n > 1 ? atoi(f[0]) : 0);
+        if (m != NULL && n > 2) {
+            char joined[VT_MARK_TEXT];
+            joined[0] = '\0';
+            for (int i = 2; i < n; i++) {
+                size_t used = strlen(joined);
+                size_t len = strlen(f[i]);
+                if (used + len + 1 >= sizeof(joined)) break;
+                joined[used++] = ';';
+                memcpy(joined + used, f[i], len);
+                joined[used + len] = '\0';
+            }
+            set_element_text(m, f[1]);
+            size_t len = strlen(joined);
+            memcpy(m->body, joined, len + 1);
+            m->value = 0;
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strncmp(vt->osc, "9920;", 5) == 0) {
+        // slider: id;label;value;max
+        char* f[5];
+        int n = osc_fields(vt->osc + 5, f, 5);
+        VtMark* m = find_element(vt, n > 1 ? atoi(f[0]) : 0);
+        if (m == NULL || m->kind != EL_SLIDER)
+            m = alloc_element(vt, EL_SLIDER, n > 1 ? atoi(f[0]) : 0);
+        if (m != NULL && n > 2) {
+            set_element_text(m, f[1]);
+            m->max = n > 3 ? atoi(f[3]) : 100;
+            if (m->max < 1) m->max = 100;
+            m->value = atoi(f[2]);
+            if (m->value < 0) m->value = 0;
+            if (m->value > m->max) m->value = m->max;
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
         }
     } else if (strncmp(vt->osc, "52;", 3) == 0) {
         const char* value = strchr(vt->osc + 3, ';');
@@ -1071,6 +1217,17 @@ void vt_feed(Vt* vt, const char* data, size_t len) {
 }
 
 void vt_tick(Vt* vt) {
+    vt->ticks++;
+    if (vt->toast_id > 0) {
+        VtMark* toast = find_element(vt, vt->toast_id);
+        if (toast != NULL && toast->active && vt->ticks >= toast->expiry) {
+            mark_dirty_for_line(vt, toast->line_id);
+            toast->active = false;
+            vt->toast_id = 0;
+            for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
+            vt->dirty = true;
+        }
+    }
     for (int i = 0; i < VT_MAX_MARKS; i++) {
         VtMark* m = &vt->marks[i];
         if (!m->active || m->kind != EL_MARK) continue;
@@ -1250,6 +1407,58 @@ static void run_single_action(Vt* vt, char* action) {
     } else if (strcmp(f[0], "hr") == 0) {
         index_down(vt);
         alloc_element(vt, EL_HR, 0);
+    } else if (strcmp(f[0], "check") == 0 && n > 1) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && m->kind == EL_CHECKBOX) {
+            m->value = m->value ? 0 : 1;
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strcmp(f[0], "slider") == 0 && n > 2) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && m->kind == EL_SLIDER) {
+            m->value += atoi(f[2]);
+            if (m->value < 0) m->value = 0;
+            if (m->value > m->max) m->value = m->max;
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strcmp(f[0], "tab") == 0 && n > 2) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && m->kind == EL_TABS) {
+            m->value = atoi(f[2]);
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strcmp(f[0], "row") == 0 && n > 2) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && m->kind == EL_TABLE) {
+            m->value = atoi(f[2]);
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strcmp(f[0], "toast") == 0 && n > 1) {
+        VtMark* m = alloc_element(vt, EL_TOAST, 0);
+        if (m != NULL) {
+            set_element_text(m, f[1]);
+            int ticks = n > 2 ? atoi(f[2]) : 40;
+            if (ticks < 1) ticks = 1;
+            if (ticks > 400) ticks = 400;
+            m->expiry = vt->ticks + ticks;
+            vt->toast_id = m->id;
+            for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
+            vt->dirty = true;
+        }
+    } else if (strcmp(f[0], "select") == 0 && n > 1) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && m->kind == EL_SELECT) {
+            vt->modal_active = true;
+            vt->modal_id = m->id;
+            vt->modal_kind = EL_SELECT;
+            snprintf(vt->modal_prompt, sizeof(vt->modal_prompt), "%s", m->text);
+            vt->modal_sel = m->value;
+            dirty_modal_rows(vt);
+        }
     } else if (strcmp(f[0], "close") == 0 && n > 1) {
         int id = atoi(f[1]);
         VtMark* m = find_element(vt, id);
@@ -1326,6 +1535,74 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
         vt->dirty = true;
         return true;
     }
+    if (m->kind == EL_CHECKBOX) {
+        m->value = m->value ? 0 : 1;
+        run_action(vt, m->body);
+        char out[VT_MARK_TEXT + 32];
+        snprintf(out, sizeof(out), "CHECK %d: %s", m->id,
+                 m->value ? "on" : "off");
+        show_event(vt, m->line_id, out, (int)strlen(m->text) + 4);
+        mark_dirty_for_line(vt, m->line_id);
+        vt->dirty = true;
+        return true;
+    }
+    if (m->kind == EL_SLIDER) {
+        int width = vt->cols > 24 ? 16 : 8;
+        if (col >= 0 && col < width) {
+            int value = col * m->max / (width > 1 ? width - 1 : 1);
+            if (value < 0) value = 0;
+            if (value > m->max) value = m->max;
+            m->value = value;
+        }
+        run_action(vt, m->body);
+        char out[128];
+        snprintf(out, sizeof(out), "SLIDER %d: %d", m->id, m->value);
+        show_event(vt, m->line_id, out, width + 8);
+        mark_dirty_for_line(vt, m->line_id);
+        vt->dirty = true;
+        return true;
+    }
+    if (m->kind == EL_TABS) {
+        char field[VT_MARK_TEXT];
+        int start = 0;
+        for (int i = 0; pipe_field(m->text, i, field, sizeof(field)); i++) {
+            int len = (int)strlen(field) + 2;
+            if (col >= start && col < start + len) {
+                m->value = i;
+                run_action(vt, m->body);
+                char out[128];
+                snprintf(out, sizeof(out), "TAB %d: %d", m->id, i);
+                show_event(vt, m->line_id, out, start + len);
+                mark_dirty_for_line(vt, m->line_id);
+                vt->dirty = true;
+                return true;
+            }
+            start += len + 2;  // field + '|' + space
+        }
+        return false;
+    }
+    if (m->kind == EL_TABLE) {
+        int rows = 1;
+        for (const char* p = m->body; *p != '\0'; p++)
+            if (*p == ';') rows++;
+        if (rows > 0) m->value = (m->value + 1) % rows;
+        char out[128];
+        snprintf(out, sizeof(out), "FILA %d: %d", m->id, m->value);
+        show_event(vt, m->line_id, out, (int)strlen(m->text) + 4);
+        mark_dirty_for_line(vt, m->line_id);
+        vt->dirty = true;
+        return true;
+    }
+    if (m->kind == EL_SELECT) {
+        vt->modal_active = true;
+        vt->modal_id = m->id;
+        vt->modal_kind = EL_SELECT;
+        snprintf(vt->modal_prompt, sizeof(vt->modal_prompt), "%s", m->text);
+        vt->modal_value[0] = '\0';
+        vt->modal_len = 0;
+        dirty_modal_rows(vt);
+        return true;
+    }
     return false;
 }
 
@@ -1347,6 +1624,28 @@ void vt_modal_feed(Vt* vt, unsigned char c) {
     VtMark* m = find_element(vt, vt->modal_id);
     if (m != NULL) mark_dirty_for_line(vt, m->line_id);
     dirty_modal_rows(vt);
+
+    if (vt->modal_kind == EL_SELECT && m != NULL) {
+        if (c == '\r' || c == '\n') {
+            char field[VT_MARK_TEXT];
+            if (!pipe_field(m->body, vt->modal_sel, field, sizeof(field)))
+                field[0] = '\0';
+            char out[VT_MARK_TEXT + 64];
+            snprintf(out, sizeof(out), "SELECT %d: %s", m->id, field);
+            show_event(vt, m->line_id, out, (int)strlen(m->text) + 8);
+            m->value = vt->modal_sel;
+            run_action(vt, m->body);
+            vt->modal_active = false;
+            return;
+        }
+        if (c == 27) { vt->modal_active = false; return; }
+        if (c >= '1' && c <= '9') {
+            int idx = c - '1';
+            char field[VT_MARK_TEXT];
+            if (pipe_field(m->body, idx, field, sizeof(field))) vt->modal_sel = idx;
+        }
+        return;
+    }
 
     if (c == '\r' || c == '\n') {
         char out[VT_MARK_TEXT + 64];
@@ -1389,6 +1688,11 @@ int vt_element_at(const Vt* vt, int row, int col) {
         if (m->kind == EL_LINK) width = m->len;
         else if (m->kind == EL_BUTTON) width = decode_utf8(m->text, NULL, 0) + 4;
         else if (m->kind == EL_DETAILS) width = decode_utf8(m->text, NULL, 0) + 3;
+        else if (m->kind == EL_CHECKBOX) width = decode_utf8(m->text, NULL, 0) + 4;
+        else if (m->kind == EL_SLIDER) width = vt->cols + 20;
+        else if (m->kind == EL_TABS) width = vt->cols;
+        else if (m->kind == EL_TABLE) width = vt->cols;
+        else if (m->kind == EL_SELECT) width = decode_utf8(m->text, NULL, 0) + 32;
         if (col < width) return i;
     }
     return -1;
@@ -1496,6 +1800,17 @@ static void build_modal(Vt* vt) {
     if (w < 12) w = vt->cols;
     if (w < 4 || w > VT_MAX_COLS) return;
     int h = vt->modal_kind == EL_DIALOG ? 5 : 3;
+    if (vt->modal_kind == EL_SELECT) {
+        VtMark* sel = find_element(vt, vt->modal_id);
+        int opts = 0;
+        char fld[VT_MARK_TEXT];
+        if (sel != NULL) {
+            while (pipe_field(sel->body, opts, fld, sizeof(fld))) opts++;
+        }
+        h = 2 + opts;
+        if (h > 6) h = 6;
+        if (h < 3) h = 3;
+    }
     if (h > 6) h = 6;
 
     vt->modal_w = w;
@@ -1544,6 +1859,28 @@ static void build_modal(Vt* vt) {
         field[n + 1] = '_';
         field[n + 2] = '\0';
         modal_text(vt, 3, field, VT_ATTR_REVERSE | VT_ATTR_DEF_FG | VT_ATTR_DEF_BG);
+    } else if (vt->modal_kind == EL_SELECT) {
+        char title[VT_MARK_TEXT];
+        size_t tn = 0;
+        buf_add(title, &tn, sizeof(title), " Selecciona: ");
+        buf_add(title, &tn, sizeof(title), vt->modal_prompt);
+        modal_text(vt, 1, title, border_attr);
+        VtMark* sel = find_element(vt, vt->modal_id);
+        char fld[VT_MARK_TEXT];
+        for (int rr = 2; rr < h - 1; rr++) {
+            int idx = rr - 2;
+            if (sel == NULL || !pipe_field(sel->body, idx, fld, sizeof(fld))) continue;
+            char line[VT_MARK_TEXT];
+            size_t n = 0;
+            buf_ch(line, &n, sizeof(line), ' ');
+            buf_num(line, &n, sizeof(line), idx + 1);
+            buf_add(line, &n, sizeof(line), ". ");
+            buf_add(line, &n, sizeof(line), fld);
+            uint16_t attr = idx == vt->modal_sel
+                                ? (VT_ATTR_REVERSE | VT_ATTR_DEF_FG | VT_ATTR_DEF_BG)
+                                : inner_attr;
+            modal_text(vt, rr, line, attr);
+        }
     } else {
         char field[VT_MARK_TEXT];
         const char* prompt = vt->modal_prompt[0] ? vt->modal_prompt : "Entrada";
@@ -1561,6 +1898,50 @@ static void build_modal(Vt* vt) {
         field[p++] = '_';
         field[p] = '\0';
         modal_text(vt, 1, field, VT_ATTR_REVERSE | VT_ATTR_DEF_FG | VT_ATTR_DEF_BG);
+    }
+}
+
+// Notificación flotante abajo a la derecha: caja pequeña que caduca sola.
+static void build_toast(Vt* vt) {
+    vt->toast_h = 0;
+    VtMark* m = find_element(vt, vt->toast_id);
+    if (m == NULL || !m->active || vt->ticks > m->expiry) return;
+    int w = (int)strlen(m->text) + 4;
+    if (w < 12) w = 12;
+    if (w > vt->cols - 2) w = vt->cols - 2;
+    if (w < 6) return;
+    int h = 3;
+    vt->toast_w = w;
+    vt->toast_h = h;
+    vt->toast_left = vt->cols - w - 1;
+    vt->toast_top = vt->rows > h ? vt->rows - h - 1 : 0;
+
+    uint16_t border = VT_ATTR_BOLD | VT_ATTR_DEF_FG | VT_ATTR_DEF_BG;
+    for (int rr = 0; rr < h; rr++) {
+        for (int c = 0; c < w; c++) {
+            uint32_t cp = ' ';
+            uint16_t attr = border;
+            if (rr == 0 || rr == h - 1) {
+                if (c == 0) cp = rr == 0 ? 0x256d : 0x2570;
+                else if (c == w - 1) cp = rr == 0 ? 0x256e : 0x256f;
+                else cp = 0x2500;
+            } else if (c == 0 || c == w - 1) {
+                cp = 0x2502;
+            }
+            vt->toast_cps[rr][c] = cp;
+            vt->toast_attrs[rr][c] = attr;
+        }
+    }
+    char line[VT_MARK_TEXT];
+    size_t n = 0;
+    buf_ch(line, &n, sizeof(line), ' ');
+    buf_add(line, &n, sizeof(line), m->text);
+    uint32_t cps[VT_MAX_COLS];
+    int count = decode_utf8(line, cps, VT_MAX_COLS);
+    for (int c = 1; c < w - 1; c++) {
+        int pos = c - 1;
+        vt->toast_cps[1][c] = pos < count ? cps[pos] : ' ';
+        vt->toast_attrs[1][c] = VT_ATTR_DEF_FG | VT_ATTR_DEF_BG;
     }
 }
 
@@ -1583,6 +1964,15 @@ static VtCell rendered_cell(Vt* vt, int r, int c, bool has_mark) {
             cell.fg[0] = cell.fg[1] = cell.fg[2] = 0;
             cell.bg[0] = cell.bg[1] = cell.bg[2] = 255;
         }
+        return cell;
+    }
+    if (vt->toast_h > 0 && r >= vt->toast_top &&
+        r < vt->toast_top + vt->toast_h && c >= vt->toast_left &&
+        c < vt->toast_left + vt->toast_w) {
+        int lr = r - vt->toast_top, lc = c - vt->toast_left;
+        cell.cp = vt->toast_cps[lr][lc] ? vt->toast_cps[lr][lc] : ' ';
+        cell.combining = 0;
+        cell.attr = vt->toast_attrs[lr][lc];
         return cell;
     }
 
@@ -1651,6 +2041,99 @@ static VtCell rendered_cell(Vt* vt, int r, int c, bool has_mark) {
                 style |= VT_ATTR_BOLD;
                 break;
             }
+            case EL_CHECKBOX: {
+                char line[VT_MARK_TEXT];
+                size_t n = 0;
+                buf_add(line, &n, sizeof(line), m->value ? "[x] " : "[ ] ");
+                buf_add(line, &n, sizeof(line), m->text);
+                int count = decode_utf8(line, glyphs, VT_MARK_TEXT);
+                if (c >= count) continue;
+                cell.cp = glyphs[c];
+                style |= VT_ATTR_BOLD;
+                break;
+            }
+            case EL_SLIDER: {
+                char line[VT_MARK_TEXT];
+                size_t n = 0;
+                int width = vt->cols > 24 ? 16 : 8;
+                int pct = m->max > 0 ? m->value * 100 / m->max : 0;
+                if (pct < 0) pct = 0;
+                if (pct > 100) pct = 100;
+                int filled = pct * width / 100;
+                buf_ch(line, &n, sizeof(line), '[');
+                for (int k = 0; k < width; k++)
+                    buf_ch(line, &n, sizeof(line), k < filled ? '#' : '-');
+                buf_add(line, &n, sizeof(line), "] ");
+                buf_num(line, &n, sizeof(line), pct);
+                buf_add(line, &n, sizeof(line), "% ");
+                buf_add(line, &n, sizeof(line), m->text);
+                int count = decode_utf8(line, glyphs, VT_MARK_TEXT);
+                if (c >= count) continue;
+                cell.cp = glyphs[c];
+                style |= VT_ATTR_BOLD;
+                break;
+            }
+            case EL_TABS: {
+                char line[VT_MARK_TEXT];
+                size_t n = 0;
+                char field[VT_MARK_TEXT];
+                for (int i = 0; pipe_field(m->text, i, field, sizeof(field)); i++) {
+                    buf_add(line, &n, sizeof(line), i == m->value ? "[" : " ");
+                    buf_add(line, &n, sizeof(line), field);
+                    buf_add(line, &n, sizeof(line), i == m->value ? "]" : " ");
+                    buf_ch(line, &n, sizeof(line), '|');
+                }
+                buf_ch(line, &n, sizeof(line), ' ');
+                if (pipe_field(m->body, m->value, field, sizeof(field)))
+                    buf_add(line, &n, sizeof(line), field);
+                int count = decode_utf8(line, glyphs, VT_MARK_TEXT);
+                if (c >= count) continue;
+                cell.cp = glyphs[c];
+                style |= VT_ATTR_BOLD;
+                break;
+            }
+            case EL_TABLE: {
+                char line[VT_MARK_TEXT];
+                size_t n = 0;
+                char field[VT_MARK_TEXT];
+                buf_add(line, &n, sizeof(line), m->text);
+                buf_add(line, &n, sizeof(line), "  ");
+                const char* part = m->body;
+                for (int row = 0; part != NULL && *part != '\0'; row++) {
+                    const char* end = strchr(part, ';');
+                    size_t len = end != NULL ? (size_t)(end - part) : strlen(part);
+                    buf_add(line, &n, sizeof(line), row == m->value ? ">" : " ");
+                    for (size_t k = 0; k < len; k++)
+                        buf_ch(line, &n, sizeof(line), part[k]);
+                    buf_add(line, &n, sizeof(line), "  ");
+                    part = end != NULL ? end + 1 : NULL;
+                }
+                (void)field;
+                int count = decode_utf8(line, glyphs, VT_MARK_TEXT);
+                if (c >= count) continue;
+                cell.cp = glyphs[c];
+                style |= VT_ATTR_BOLD;
+                break;
+            }
+            case EL_SELECT: {
+                char line[VT_MARK_TEXT];
+                size_t n = 0;
+                char field[VT_MARK_TEXT];
+                buf_add(line, &n, sizeof(line), "[ ");
+                buf_add(line, &n, sizeof(line), m->text);
+                buf_add(line, &n, sizeof(line), ": ");
+                if (pipe_field(m->body, m->value, field, sizeof(field)))
+                    buf_add(line, &n, sizeof(line), field);
+                buf_add(line, &n, sizeof(line), " v ]");
+                int count = decode_utf8(line, glyphs, VT_MARK_TEXT);
+                if (c >= count) continue;
+                cell.cp = glyphs[c];
+                style |= VT_ATTR_BOLD;
+                break;
+            }
+            case EL_TOAST:
+                // Las notificaciones se dibujan solo en su capa flotante.
+                continue;
             case EL_INPUT:
             case EL_DIALOG:
                 // Only the floating overlay draws modals. Once it closes the
@@ -1683,6 +2166,7 @@ char* vt_render(Vt* vt) {
     size_t len = 0, cap = 0;
     bool full = !vt->shadow_valid || vt->force_redraw;
     build_modal(vt);
+    build_toast(vt);
 
     if (full) {
         append(&buf, &len, &cap, "\x1b[2J", 4);

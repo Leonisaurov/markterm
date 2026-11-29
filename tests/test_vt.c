@@ -680,12 +680,63 @@ static void test_event_after_scroll(void) {
     puts("event after scroll OK");
 }
 
+static void test_new_elements(void) {
+    Vt* vt = make_vt(10, 60);
+
+    vt_feed(vt, "\x1b]9915;1;A;toast|OK|40;0\x07",
+            strlen("\x1b]9915;1;A;toast|OK|40;0\x07"));
+    assert(vt_element_click(vt, 0, 0, 0));
+    assert(vt->marks[0].value == 1);
+    assert(vt->marks[1].active && vt->marks[1].kind == EL_TOAST);
+
+    vt = make_vt(10, 60);
+    vt_feed(vt, "\x1b]9920;2;V;50;100\x07",
+            strlen("\x1b]9920;2;V;50;100\x07"));
+    assert(vt_element_click(vt, 0, 8, 0));
+    assert(vt->marks[0].value > 50);
+
+    vt = make_vt(10, 60);
+    vt_feed(vt, "\x1b]9917;3;A|B;uno|dos;0\x07",
+            strlen("\x1b]9917;3;A|B;uno|dos;0\x07"));
+    assert(vt_element_click(vt, 0, 5, 0));
+    assert(vt->marks[0].value == 1);
+
+    vt = make_vt(10, 60);
+    vt_feed(vt, "\x1b]9919;4;H1|H2;r1a|r1b;r2a|r2b\x07",
+            strlen("\x1b]9919;4;H1|H2;r1a|r1b;r2a|r2b\x07"));
+    assert(vt_element_click(vt, 0, 0, 0));
+    assert(vt->marks[0].value == 1);
+
+    vt = make_vt(10, 60);
+    vt_feed(vt, "\x1b]9916;5;Color;Rojo|Verde|Azul;0\x07",
+            strlen("\x1b]9916;5;Color;Rojo|Verde|Azul;0\x07"));
+    assert(vt_element_click(vt, 0, 2, 0));
+    assert(vt_modal_active(vt));
+    vt_modal_feed(vt, '2');
+    vt_modal_feed(vt, '\r');
+    assert(!vt_modal_active(vt));
+    assert(vt->marks[0].value == 1);
+
+    vt = make_vt(10, 60);
+    vt_feed(vt, "\x1b]9918;6;Aviso;3\x07",
+            strlen("\x1b]9918;6;Aviso;3\x07"));
+    char* frame = vt_render(vt);
+    assert(strstr(frame, "\xe2\x95\xad") != NULL);  // caja del toast
+    free(frame);
+    for (int i = 0; i < 4; i++) vt_tick(vt);
+    frame = vt_render(vt);
+    assert(strstr(frame, "\xe2\x95\xad") == NULL);
+    free(frame);
+    puts("new elements OK");
+}
+
 static void test_modal_action_keeps_cursor_row(void) {
     Vt* vt = make_vt(8, 60);
-    vt_feed(vt, "\x1b]9908;3;D;dialog|5;P?\x07",
-            strlen("\x1b]9908;3;D;dialog|5;P?\x07"));
+    vt_feed(vt, "\x1b]9908;3;D;dialog|5|P?\x07",
+            strlen("\x1b]9908;3;D;dialog|5|P?\x07"));
     int row = vt_cursor_y(vt);
     assert(vt_element_click(vt, row, 0, 0));
+    assert(vt_modal_active(vt));     // la acción dialog| sí se ejecutó
     assert(vt_cursor_y(vt) == row);  // el modal es overlay, no avanza fila
     vt_modal_feed(vt, 'A');
     vt_modal_feed(vt, '\r');
@@ -803,6 +854,7 @@ int main(void) {
     test_event_after_scroll();
     test_events_off_by_default();
     test_modal_action_keeps_cursor_row();
+    test_new_elements();
     test_action_chains();
     test_floating_modal_cleanup();
     puts("markterm vt OK");
