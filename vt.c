@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { S_GROUND, S_ESC, S_CSI, S_OSC, S_OSC_ESC, S_CHARSET };
+enum { S_GROUND, S_ESC, S_CSI, S_CSI_PENDING, S_OSC, S_OSC_ESC, S_CHARSET };
 enum { PAL_BLK, PAL_RED, PAL_GRN, PAL_YEL, PAL_BLU, PAL_MAG, PAL_CYN, PAL_WHT };
 
 static const uint8_t palette[16][3] = {
@@ -805,7 +805,7 @@ void vt_feed(Vt* vt, const char* data, size_t len) {
             case S_ESC:
                 vt->plen = 0;
                 vt->params[0] = '\0';
-                if (ch == '[') vt->state = S_CSI;
+                if (ch == '[') { vt->state = S_CSI; vt->csi_saw_dollar = false; }
                 else if (ch == ']') { vt->state = S_OSC; vt->olen = 0; vt->osc[0] = '\0'; }
                 else if (ch == '(' || ch == ')') vt->state = S_CHARSET;
                 else { esc(vt, (char)ch); vt->state = S_GROUND; }
@@ -813,22 +813,47 @@ void vt_feed(Vt* vt, const char* data, size_t len) {
             case S_CHARSET:
                 vt->state = S_GROUND;  // consume the charset designator
                 break;
-            case S_CSI: {
-                // DECRQSS queries may carry alphabetic/intermediate Ps before
-                // '$' (e.g. CSI r$q); don't close the sequence on that letter.
-                bool query_param = ((ch >= 'a' && ch <= 'z') ||
-                                    (ch >= 'A' && ch <= 'Z') || ch == ' ' ||
-                                    ch == '"') &&
-                                   i + 1 < len && data[i + 1] == '$';
-                if (ch >= 0x40 && ch <= 0x7e && !query_param) {
+            case S_CSI:
+                if (ch == '$') {
+                    vt->csi_saw_dollar = true;
+                    if (vt->plen < sizeof(vt->params) - 1) {
+                        vt->params[vt->plen++] = (char)ch;
+                    }
+                } else if (!vt->csi_saw_dollar &&
+                           (((ch == 'r' || ch == 'm' || ch == 'q') &&
+                             (vt->plen == 0 ||
+                              (vt->plen == 1 && vt->params[0] == ' '))) ||
+                            (ch == 'p' && vt->plen == 1 && vt->params[0] == '"'))) {
+                    // A leading letter may be a DECRQSS parameter (`CSI r$q`)
+                    // or a normal final (`CSI A`): decide with the next byte.
+                    vt->pending_final = (char)ch;
+                    vt->state = S_CSI_PENDING;
+                } else if (ch >= 0x40 && ch <= 0x7e &&
+                           (!vt->csi_saw_dollar || ch == 'q' || ch == 'p')) {
                     vt->params[vt->plen] = '\0';
                     csi(vt, vt->params, (char)ch);
                     vt->state = S_GROUND;
+                    vt->csi_saw_dollar = false;
                 } else if (vt->plen < sizeof(vt->params) - 1) {
                     vt->params[vt->plen++] = (char)ch;
                 }
                 break;
-            }
+            case S_CSI_PENDING:
+                if (ch == '$') {
+                    if (vt->plen < sizeof(vt->params) - 1) {
+                        vt->params[vt->plen++] = vt->pending_final;
+                    }
+                    vt->params[vt->plen++] = '$';
+                    vt->csi_saw_dollar = true;
+                    vt->state = S_CSI;
+                } else {
+                    vt->params[vt->plen] = '\0';
+                    csi(vt, vt->params, vt->pending_final);
+                    vt->state = S_GROUND;
+                    vt->csi_saw_dollar = false;
+                    vt_feed(vt, (const char*)&ch, 1);
+                }
+                break;
             case S_OSC:
                 if (ch == 7) finish_osc(vt);
                 else if (ch == 27) vt->state = S_OSC_ESC;

@@ -99,6 +99,8 @@ typedef struct {
 
     /* Persistent parser state (sequences may be split across feed calls). */
     int state;
+    bool csi_saw_dollar;
+    char pending_final;
     char params[128];
     size_t plen;
     char osc[VT_MARK_TEXT + 32];

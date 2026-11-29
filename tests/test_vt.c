@@ -503,6 +503,20 @@ static void test_origin_save_restore(void) {
     puts("origin save/restore OK");
 }
 
+static void test_decrqss_literal_and_split(void) {
+    Vt* vt = make_vt(4, 20);
+    const char* literal = "\x1b[2J$x";
+    vt_feed(vt, literal, strlen(literal));
+    assert(vt_cell(vt, 0, 0) == '$');
+    assert(vt_cell(vt, 0, 1) == 'x');
+
+    vt = make_vt(4, 20);
+    vt_feed(vt, "\x1b[r", 3);
+    vt_feed(vt, "$q", 2);
+    assert(strcmp(reply_buffer, "\x1b[0;2$y") == 0);
+    puts("DECRQSS literal/split OK");
+}
+
 int main(void) {
     test_plain_text();
     test_sgr_colors_and_attributes();
@@ -532,6 +546,7 @@ int main(void) {
     test_mark_clears_rows();
     test_mark_moves_in_scrollback();
     test_origin_save_restore();
+    test_decrqss_literal_and_split();
     puts("markterm vt OK");
     return 0;
 }
