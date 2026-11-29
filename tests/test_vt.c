@@ -679,6 +679,40 @@ static void test_event_after_scroll(void) {
     puts("event after scroll OK");
 }
 
+static void test_action_chains(void) {
+    Vt* vt = make_vt(8, 60);
+    vt_feed(vt, "\x1b]9908;1;B;mark|A\\+B\x07",
+            strlen("\x1b]9908;1;B;mark|A\\+B\x07"));
+    assert(vt_element_click(vt, vt_cursor_y(vt), 0, 0));
+    vt->force_redraw = true;
+    char* frame = vt_render(vt);
+    assert(strstr(frame, "A+B") != NULL);
+    free(frame);
+
+    vt_feed(vt, "\n\x1b]9908;2;L;link|https://h/?q=1\\+2|L\x07",
+            strlen("\n\x1b]9908;2;L;link|https://h/?q=1\\+2|L\x07"));
+    assert(vt_element_click(vt, vt_cursor_y(vt), 0, 0));
+    bool found = false;
+    for (int i = 0; i < VT_MAX_MARKS; i++) {
+        if (vt->marks[i].active && vt->marks[i].kind == EL_LINK &&
+            strstr(vt->marks[i].url, "?q=1+2") != NULL) {
+            found = true;
+        }
+    }
+    assert(found);
+
+    vt = make_vt(8, 60);
+    vt_feed(vt, "\x1b]9908;3;D;dialog|5|Pregunta?\x07",
+            strlen("\x1b]9908;3;D;dialog|5|Pregunta?\x07"));
+    assert(vt_element_click(vt, vt_cursor_y(vt), 0, 0));
+    assert(vt_modal_active(vt));
+    vt_feed(vt, "\n\x1b]9908;4;C;close|5\x07",
+            strlen("\n\x1b]9908;4;C;close|5\x07"));
+    assert(vt_element_click(vt, vt_cursor_y(vt), 0, 0));
+    assert(!vt_modal_active(vt));
+    puts("action chains OK");
+}
+
 int main(void) {
     test_plain_text();
     test_sgr_colors_and_attributes();
@@ -712,6 +746,7 @@ int main(void) {
     test_elements();
     test_event_rendering();
     test_event_after_scroll();
+    test_action_chains();
     puts("markterm vt OK");
     return 0;
 }

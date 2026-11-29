@@ -779,15 +779,19 @@ static void utf8_byte(Vt* vt, unsigned char ch) {
     if (vt->utf8_need == 0) put_cp(vt, vt->utf8_cp);
 }
 
-static int osc_fields(char* s, char** out, int max) {
+static int split_fields(char* s, char sep, char** out, int max) {
     int n = 0;
     out[n++] = s;
-    while (n < max && (s = strchr(s, ';')) != NULL) {
+    while (n < max && (s = strchr(s, sep)) != NULL) {
         *s = '\0';
         s++;
         out[n++] = s;
     }
     return n;
+}
+
+static int osc_fields(char* s, char** out, int max) {
+    return split_fields(s, ';', out, max);
 }
 
 static void finish_osc(Vt* vt) {
@@ -1142,9 +1146,22 @@ static void show_event(Vt* vt, int line_id, const char* text, int start_col) {
     vt->dirty = true;
 }
 
-// Acciones que markterm ejecuta por sí mismo al pulsar un botón.
-static void run_action(Vt* vt, const char* action) {
-    if (action == NULL || action[0] == '\0') return;
+static void announce_link(Vt* vt, const char* url, const char* label) {
+    const size_t overhead = 12;
+    size_t room = sizeof(vt->link_host) - 1 - overhead;
+    size_t ulen = strlen(url), tlen = strlen(label);
+    if (ulen + tlen > room) {
+        ulen = room / 2;
+        tlen = room - ulen;
+    }
+    int n = snprintf(vt->link_host, sizeof(vt->link_host),
+                     "\x1b]8;;%.*s\x07%.*s\x1b]8;;\x07",
+                     (int)ulen, url, (int)tlen, label);
+    if (n > 0) vt->link_host_dirty = true;
+}
+
+static void run_single_action(Vt* vt, char* action) {
+    // Compatibilidad con la sintaxis original progress:id:delta.
     if (strncmp(action, "progress:", 9) == 0) {
         int id = 0, delta = 0;
         sscanf(action + 9, "%d:%d", &id, &delta);
@@ -1157,6 +1174,108 @@ static void run_action(Vt* vt, const char* action) {
             mark_dirty_for_line(vt, bar->line_id);
             vt->dirty = true;
         }
+        return;
+    }
+
+    char* f[5];
+    int n = split_fields(action, '|', f, 5);
+    if (strcmp(f[0], "progress") == 0 && n > 2) {
+        VtMark* bar = find_element(vt, atoi(f[1]));
+        if (bar != NULL && bar->kind == EL_PROGRESS) {
+            int value = bar->value + atoi(f[2]);
+            if (value < 0) value = 0;
+            if (value > 100) value = 100;
+            bar->value = value;
+            mark_dirty_for_line(vt, bar->line_id);
+            vt->dirty = true;
+        }
+    } else if ((strcmp(f[0], "dialog") == 0 || strcmp(f[0], "input") == 0) && n > 2) {
+        index_down(vt);
+        int kind = strcmp(f[0], "dialog") == 0 ? EL_DIALOG : EL_INPUT;
+        VtMark* m = alloc_element(vt, kind, atoi(f[1]));
+        if (m != NULL) {
+            set_element_text(m, f[2]);
+            vt->modal_active = true;
+            vt->modal_id = m->id;
+            vt->modal_kind = kind;
+            snprintf(vt->modal_prompt, sizeof(vt->modal_prompt), "%s", m->text);
+            vt->modal_value[0] = '\0';
+            vt->modal_len = 0;
+        }
+    } else if (strcmp(f[0], "details") == 0 && n > 3) {
+        index_down(vt);
+        VtMark* m = alloc_element(vt, EL_DETAILS, atoi(f[1]));
+        if (m != NULL) {
+            set_element_text(m, f[2]);
+            size_t len = strlen(f[3]);
+            if (len >= sizeof(m->body)) len = sizeof(m->body) - 1;
+            memcpy(m->body, f[3], len);
+            m->body[len] = '\0';
+            m->value = 0;
+        }
+    } else if (strcmp(f[0], "link") == 0 && n > 2) {
+        index_down(vt);
+        VtMark* m = alloc_element(vt, EL_LINK, 0);
+        if (m != NULL) {
+            size_t len = strlen(f[1]);
+            if (len >= sizeof(m->url)) len = sizeof(m->url) - 1;
+            memcpy(m->url, f[1], len);
+            m->url[len] = '\0';
+            set_element_text(m, f[2]);
+            announce_link(vt, m->url, m->text);
+        }
+    } else if (strcmp(f[0], "mark") == 0 && n > 1) {
+        index_down(vt);
+        VtMark* m = alloc_element(vt, EL_MARK, 0);
+        if (m != NULL) {
+            set_element_text(m, f[1]);
+            m->pos = 0;
+            m->cps = vt->default_cps > 0 ? vt->default_cps : 8;
+        }
+    } else if (strcmp(f[0], "hr") == 0) {
+        index_down(vt);
+        alloc_element(vt, EL_HR, 0);
+    } else if (strcmp(f[0], "close") == 0 && n > 1) {
+        int id = atoi(f[1]);
+        VtMark* m = find_element(vt, id);
+        if (m != NULL) {
+            mark_dirty_for_line(vt, m->line_id);
+            m->active = false;
+        }
+        if (vt->modal_active && vt->modal_id == id) {
+            // A closed modal must stop capturing the keyboard.
+            vt->modal_active = false;
+            vt->modal_value[0] = '\0';
+            vt->modal_len = 0;
+        }
+    }
+}
+
+// Varias acciones pueden encadenarse con '+'. Un '+' literal dentro de un
+// campo se escribe '\+' y se conserva con un centinela hasta el split.
+static void run_action(Vt* vt, const char* action) {
+    if (action == NULL || action[0] == '\0') return;
+    char buffer[VT_MARK_TEXT];
+    size_t n = 0;
+    for (size_t i = 0; action[i] != '\0' && n + 1 < sizeof(buffer); i++) {
+        if (action[i] == '\\' && action[i + 1] == '+') {
+            buffer[n++] = '\x01';
+            i++;
+        } else {
+            buffer[n++] = action[i];
+        }
+    }
+    buffer[n] = '\0';
+
+    char* current = buffer;
+    while (current != NULL) {
+        char* next = strchr(current, '+');
+        if (next != NULL) *next++ = '\0';
+        for (char* p = current; *p != '\0'; p++) {
+            if (*p == '\x01') *p = '+';
+        }
+        run_single_action(vt, current);
+        current = next;
     }
 }
 

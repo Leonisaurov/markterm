@@ -69,6 +69,20 @@ También puedes abrir `./markterm` y ejecutarlos desde su shell. Los elementos
 quedan como texto normal en su línea, el prompt sigue funcionando y markterm
 gestiona los clics internamente. Acción soportada en botones: `progress:<id>:<delta>`.
 
+Las acciones de un botón pueden encadenarse con `+` y crear otros elementos:
+`progress|<id>|<delta>`, `input|<id>|<prompt>`, `dialog|<id>|<prompt>`,
+`details|<id>|<summary>|<body>`, `link|<url>|<label>`, `mark|<texto>`, `hr` y
+`close|<id>`. markterm las ejecuta internamente, sin scripts escuchando.
+
+Muestras combinadas:
+
+```sh
+./markterm python3 scripts/markterm-demo-progress-button.py   # barra + botón
+./markterm python3 scripts/markterm-demo-cascade.py           # botón -> diálogo
+./markterm python3 scripts/markterm-demo-chain.py             # botón -> details + mark
+./markterm python3 scripts/markterm-demo-toolbar.py           # barra, +, -, link, hr
+```
+
 Ejemplo completo (barra + botón que la sube al hacer clic):
 
 ```sh
