@@ -792,6 +792,27 @@ static void test_details_in_scrollback(void) {
     puts("details in scrollback OK");
 }
 
+static void test_auto_ids_are_unique(void) {
+    Vt* vt = make_vt(6, 60);
+    vt_feed(vt, "\x1b]9907;100000;50\x07",
+            strlen("\x1b]9907;100000;50\x07"));
+    vt_feed(vt, "\x1b]9921;80\x07", strlen("\x1b]9921;80\x07"));
+    int a = -1, b = -1;
+    for (int i = 0; i < VT_MAX_MARKS; i++) {
+        if (!vt->marks[i].active || vt->marks[i].kind != EL_PROGRESS) continue;
+        if (a < 0) a = i;
+        else if (b < 0) b = i;
+    }
+    assert(a >= 0 && b >= 0);
+    assert(vt->marks[a].id != vt->marks[b].id);
+    vt_feed(vt, "\x1b]9907;100000;90\x07",
+            strlen("\x1b]9907;100000;90\x07"));
+    assert(vt->marks[a].value == 90);
+    assert(vt->marks[b].value == 80);
+    free(vt_render(vt));
+    puts("auto ids are unique OK");
+}
+
 static void test_details_at_bottom(void) {
     Vt* vt = make_vt(24, 60);
     vt_feed(vt, "\x1b[24;1H", strlen("\x1b[24;1H"));
@@ -947,6 +968,7 @@ int main(void) {
     test_event_after_scroll();
     test_events_off_by_default();
     test_modal_action_keeps_cursor_row();
+    test_auto_ids_are_unique();
     test_details_at_bottom();
     test_details_in_scrollback();
     test_new_elements();

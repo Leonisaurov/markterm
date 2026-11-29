@@ -926,14 +926,19 @@ class MarkTermTest(unittest.TestCase):
             rows = reconstruct(bytes(out))
             r = next(i for i, row in enumerate(rows) if "[ Mostrar ]" in row)
             c0 = last_cursor(bytes(out))
-            p0 = prompt_rows(rows)
+            self.assertIsNotNone(c0)
             os.write(master, b"\x1b[<0;1;%dM" % (r + 1))
             out.extend(self.drain(master, 0.5))
             rows = reconstruct(bytes(out))
             c1 = last_cursor(bytes(out))
-            p1 = prompt_rows(rows)
-            self.assertEqual(c1[0] - c0[0], p1[0] - p0[0])
-            self.assertEqual(c1[0] - 1, p1[0])
+            self.assertIsNotNone(c1)
+            # chain inserta dos líneas reales (details + mark): el cursor
+            # debe bajar exactamente dos filas, igual que el contenido.
+            self.assertEqual(c1[0] - c0[0], 2)
+            # El cursor queda en la fila del prompt: la última fila con
+            # contenido del frame, sin depender del carácter del prompt.
+            last = max(i for i, row in enumerate(rows) if row.strip())
+            self.assertEqual(c1[0] - 1, last)
         finally:
             if proc.poll() is None:
                 proc.kill(); proc.wait()

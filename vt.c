@@ -67,11 +67,19 @@ static void append_cp(char** buf, size_t* len, size_t* cap, uint32_t cp) {
 
 static int line_id_at(Vt* vt, int r);
 static int decode_utf8(const char* text, uint32_t* out, int max);
+static VtMark* find_element(Vt* vt, int id);
 static void dirty_modal_rows(Vt* vt);
 static bool in_modal(Vt* vt, int r, int c);
 static bool in_toast(Vt* vt, int r, int c);
 static bool overlay_click(Vt* vt, int row, int col);
 static VtMark* place_inline_element(Vt* vt, int kind, int id);
+static int next_free_id(Vt* vt) {
+    int id = vt->next_auto_id;
+    if (vt->next_auto_id < INT_MAX) vt->next_auto_id++;
+    while (find_element(vt, id) != NULL && vt->next_auto_id < INT_MAX)
+        id = vt->next_auto_id++;
+    return id;
+}
 static void show_event_ex(Vt* vt, int line_id, const char* text,
                           int start_col, bool force);
 
@@ -976,7 +984,7 @@ static void finish_osc(Vt* vt) {
         // Crea siempre una barra nueva con id único (nunca colisiona).
         char* f[4];
         int n = osc_fields(vt->osc + 5, f, 4);
-        VtMark* m = alloc_element(vt, EL_PROGRESS, vt->next_auto_id++);
+        VtMark* m = alloc_element(vt, EL_PROGRESS, next_free_id(vt));
         if (m != NULL && n > 0) {
             m->value = atoi(f[0]);
             if (m->value < 0) m->value = 0;
@@ -1127,7 +1135,7 @@ static void finish_osc(Vt* vt) {
         if (m != NULL && n > 1) {
             set_element_text(m, f[1]);
             int ticks = n > 2 ? atoi(f[2]) : 40;
-            m->id = vt->next_auto_id++;
+            m->id = next_free_id(vt);
             m->expiry = toast_expiry(vt, ticks);
             vt->toast_id = m->id;
             for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
@@ -1564,7 +1572,7 @@ static void run_single_action(Vt* vt, char* action) {
         if (m != NULL) {
             set_element_text(m, f[1]);
             int ticks = n > 2 ? atoi(f[2]) : 40;
-            m->id = vt->next_auto_id++;
+            m->id = next_free_id(vt);
             m->expiry = toast_expiry(vt, ticks);
             vt->toast_id = m->id;
             for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
