@@ -70,6 +70,12 @@ markterm como un componente HTML, en su propia línea, con el prompt funcionando
 debajo. markterm gestiona los clics y muestra los eventos alineados a la
 derecha de esa línea (`BOTON 9: ...`, `URL: ...`, `DIALOGO valor: ...`).
 
+`<input>` y `<dialog>` se dibujan como una **ventana flotante centrada**: borde
+redondeado, título, prompt y campo de entrada resaltado, con el resto de la
+pantalla atenuado. CR envía el valor y cierra la ventana; Esc la cancela. La
+ventana no se pisa con el prompt: se superpone y, al cerrarse, reaparece el
+contenido anterior.
+
 Las acciones de un botón pueden encadenarse con `+` (un `+` literal se escribe
 `\+`) y crear otros elementos: `progress|<id>|<delta>`, `input|<id>|<prompt>`,
 `dialog|<id>|<prompt>`, `details|<id>|<summary>|<body>`, `link|<url>|<label>`,

@@ -699,7 +699,14 @@ class MarkTermTest(unittest.TestCase):
                 all_out.extend(self.drain(master, wait))
 
             def click(needle):
-                rows = reconstruct(bytes(all_out))
+                deadline = time.monotonic() + 3
+                while True:
+                    rows = reconstruct(bytes(all_out))
+                    if any(needle in row for row in rows):
+                        break
+                    if time.monotonic() > deadline:
+                        self.fail("no apareció %r" % needle)
+                    all_out.extend(self.drain(master, 0.2))
                 r = next(i for i, row in enumerate(rows) if needle in row)
                 os.write(master, b"\x1b[<0;1;%dM" % (r + 1))
                 all_out.extend(self.drain(master, 0.4))
@@ -731,6 +738,47 @@ class MarkTermTest(unittest.TestCase):
             bars = [row for row in reconstruct(bytes(all_out))
                     if row.startswith("[##") or row.startswith("[--")]
             self.assertTrue(any("30%" in row for row in bars))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
+
+    def test_dialog_is_a_floating_overlay(self):
+        master, proc = self.spawn(["bash", "--norc", "-i"])
+        try:
+            self.drain(master, 0.8)
+            os.write(master, b"python3 scripts/markterm-demo-cascade.py\n")
+            out = bytearray(self.drain(master, 0.8))
+            deadline = time.monotonic() + 3
+            while not any("[ Abrir dialogo ]" in row
+                          for row in reconstruct(bytes(out))):
+                if time.monotonic() > deadline:
+                    self.fail("no apareció el botón del diálogo")
+                out.extend(self.drain(master, 0.2))
+            rows = reconstruct(bytes(out))
+            r = next(i for i, row in enumerate(rows) if "[ Abrir dialogo ]" in row)
+            os.write(master, b"\x1b[<0;1;%dM" % (r + 1))
+            opened = bytes(self.drain(master, 0.5))
+            out.extend(opened)
+
+            screen = "\n".join(reconstruct(bytes(out)))
+            self.assertIn("╭", screen)
+            self.assertIn("╮", screen)
+            self.assertIn("╰", screen)
+            self.assertIn("╯", screen)
+            self.assertIn("Dialogo", screen)
+            self.assertIn("Continuar?", screen)
+            self.assertIn(b"\x1b[48;2;255;255;255m", opened)  # campo resaltado
+            self.assertIn(b"\x1b[2m", opened)                  # telón atenuado
+
+            os.write(master, b"OK\r")
+            closed = bytes(self.drain(master, 0.5))
+            after = reconstruct(closed)
+            self.assertFalse(any("╭" in row for row in after))
+            self.assertIn("DIALOGO valor: OK", "\n".join(after))
+            self.assertIn("[ Abrir dialogo ]", "\n".join(after))
         finally:
             if proc.poll() is None:
                 proc.kill()

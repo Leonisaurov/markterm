@@ -66,6 +66,7 @@ static void append_cp(char** buf, size_t* len, size_t* cap, uint32_t cp) {
 }
 
 static int line_id_at(Vt* vt, int r);
+static void dirty_modal_rows(Vt* vt);
 
 static void mark_dirty(Vt* vt, int row) {
     if (row >= 0 && row < VT_MAX_ROWS) vt->dirty_rows[row] = true;
@@ -901,13 +902,17 @@ static void finish_osc(Vt* vt) {
             vt->modal_prompt[len] = '\0';
             vt->modal_value[0] = '\0';
             vt->modal_len = 0;
+            dirty_modal_rows(vt);
         }
     } else if (strncmp(vt->osc, "9914;", 5) == 0) {
         char* f[4];
         int n = osc_fields(vt->osc + 5, f, 4);
         int id = n > 1 ? atoi(f[0]) : 0;
         if (n > 1 && strcmp(f[1], "end") == 0) {
-            if (vt->modal_active && vt->modal_id == id) vt->modal_active = false;
+            if (vt->modal_active && vt->modal_id == id) {
+                vt->modal_active = false;
+                dirty_modal_rows(vt);
+            }
         } else {
             VtMark* m = find_element(vt, id);
             if (m != NULL && (m->kind == EL_INPUT || m->kind == EL_DIALOG)) {
@@ -917,6 +922,7 @@ static void finish_osc(Vt* vt) {
                 snprintf(vt->modal_prompt, sizeof(vt->modal_prompt), "%s", m->text);
                 vt->modal_value[0] = '\0';
                 vt->modal_len = 0;
+                dirty_modal_rows(vt);
             }
         }
     } else if (strncmp(vt->osc, "52;", 3) == 0) {
@@ -1205,6 +1211,7 @@ static void run_single_action(Vt* vt, char* action) {
             snprintf(vt->modal_prompt, sizeof(vt->modal_prompt), "%s", m->text);
             vt->modal_value[0] = '\0';
             vt->modal_len = 0;
+            dirty_modal_rows(vt);
         }
     } else if (strcmp(f[0], "details") == 0 && n > 3) {
         index_down(vt);
@@ -1251,6 +1258,7 @@ static void run_single_action(Vt* vt, char* action) {
             vt->modal_active = false;
             vt->modal_value[0] = '\0';
             vt->modal_len = 0;
+            dirty_modal_rows(vt);
         }
     }
 }
@@ -1334,6 +1342,7 @@ void vt_modal_feed(Vt* vt, unsigned char c) {
     if (!vt->modal_active) return;
     VtMark* m = find_element(vt, vt->modal_id);
     if (m != NULL) mark_dirty_for_line(vt, m->line_id);
+    dirty_modal_rows(vt);
 
     if (c == '\r' || c == '\n') {
         char out[VT_MARK_TEXT + 64];
@@ -1446,12 +1455,131 @@ static int line_id_at(Vt* vt, int r) {
     return screen_row >= 0 && screen_row < vt->rows ? vt->line_ids[screen_row] : -1;
 }
 
+// El telón de fondo del modal atenúa toda la pantalla, así que al abrir,
+// escribir o cerrar hay que repintar todas las filas.
+static void dirty_modal_rows(Vt* vt) {
+    for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
+    vt->dirty = true;
+}
+
+static bool in_modal(Vt* vt, int r, int c) {
+    return vt->modal_h > 0 && r >= vt->modal_top &&
+           r < vt->modal_top + vt->modal_h && c >= vt->modal_left &&
+           c < vt->modal_left + vt->modal_w;
+}
+
+// Rellena el interior de una fila del modal con un texto UTF-8.
+static void modal_text(Vt* vt, int rr, const char* text, uint16_t attr) {
+    uint32_t cps[VT_MAX_COLS];
+    int count = decode_utf8(text, cps, VT_MAX_COLS);
+    for (int c = 1; c < vt->modal_w - 1; c++) {
+        int pos = c - 1;
+        vt->modal_cps[rr][c] = pos < count ? cps[pos] : ' ';
+        vt->modal_attrs[rr][c] = attr;
+    }
+}
+
+// Construye una caja flotante encima de la pantalla normal: borde, título,
+// prompt y campo de entrada. No modifica celdas del modelo VT.
+static void build_modal(Vt* vt) {
+    vt->modal_painted_top = vt->modal_top;
+    vt->modal_painted_h = 0;
+    vt->modal_h = 0;
+    if (!vt->modal_active) return;
+
+    int w = vt->cols - 10;
+    if (w > 60) w = 60;
+    if (w < 12) w = vt->cols;
+    if (w < 4 || w > VT_MAX_COLS) return;
+    int h = vt->modal_kind == EL_DIALOG ? 5 : 3;
+    if (h > 6) h = 6;
+
+    vt->modal_w = w;
+    vt->modal_h = h;
+    vt->modal_left = (vt->cols - w) / 2;
+    vt->modal_top = (vt->rows - h) / 2;
+    if (vt->modal_top < 0) vt->modal_top = 0;
+    vt->modal_painted_top = vt->modal_top;
+    vt->modal_painted_h = h;
+
+    uint16_t border_attr = VT_ATTR_DEF_FG | VT_ATTR_DEF_BG | VT_ATTR_BOLD;
+    uint16_t inner_attr = VT_ATTR_DEF_FG | VT_ATTR_DEF_BG;
+
+    for (int rr = 0; rr < h; rr++) {
+        for (int c = 0; c < w; c++) {
+            uint32_t cp = ' ';
+            uint16_t attr = inner_attr;
+            if (rr == 0 || rr == h - 1) {
+                attr = border_attr;
+                if (c == 0) cp = rr == 0 ? 0x256d : 0x2570;          // ╭ ╰
+                else if (c == w - 1) cp = rr == 0 ? 0x256e : 0x256f; // ╮ ╯
+                else cp = 0x2500;                                    // ─
+            } else if (c == 0 || c == w - 1) {
+                cp = 0x2502;                                         // │
+                attr = border_attr;
+            }
+            vt->modal_cps[rr][c] = cp;
+            vt->modal_attrs[rr][c] = attr;
+        }
+    }
+
+    if (vt->modal_kind == EL_DIALOG) {
+        modal_text(vt, 1, " Dialogo", border_attr);
+        char line[VT_MARK_TEXT];
+        size_t plen = strlen(vt->modal_prompt);
+        if (plen >= sizeof(line) - 1) plen = sizeof(line) - 2;
+        line[0] = ' ';
+        memcpy(line + 1, vt->modal_prompt, plen);
+        line[plen + 1] = '\0';
+        modal_text(vt, 2, line, inner_attr);
+        char field[VT_MARK_TEXT];
+        size_t n = strlen(vt->modal_value);
+        if (n >= sizeof(field) - 2) n = sizeof(field) - 3;
+        field[0] = ' ';
+        memcpy(field + 1, vt->modal_value, n);
+        field[n + 1] = '_';
+        field[n + 2] = '\0';
+        modal_text(vt, 3, field, VT_ATTR_REVERSE | VT_ATTR_DEF_FG | VT_ATTR_DEF_BG);
+    } else {
+        char field[VT_MARK_TEXT];
+        const char* prompt = vt->modal_prompt[0] ? vt->modal_prompt : "Entrada";
+        size_t p = strlen(prompt);
+        if (p >= sizeof(field) - 4) p = sizeof(field) - 5;
+        field[0] = ' ';
+        memcpy(field + 1, prompt, p);
+        field[p + 1] = ':';
+        field[p + 2] = ' ';
+        p += 3;
+        size_t v = strlen(vt->modal_value);
+        if (p + v >= sizeof(field) - 1) v = sizeof(field) - 2 - p;
+        memcpy(field + p, vt->modal_value, v);
+        p += v;
+        field[p++] = '_';
+        field[p] = '\0';
+        modal_text(vt, 1, field, VT_ATTR_REVERSE | VT_ATTR_DEF_FG | VT_ATTR_DEF_BG);
+    }
+}
+
 static VtCell rendered_cell(Vt* vt, int r, int c, bool has_mark) {
     VtCell cell;
     VtCell* row = row_at(vt, r);
     if (row == NULL) clear_cell(&cell);
     else cell = row[c];
     if (cell.cp == 0) cell.cp = ' ';
+
+    // Floating modal overlay wins over every other layer.
+    if (in_modal(vt, r, c)) {
+        int lr = r - vt->modal_top, lc = c - vt->modal_left;
+        cell.cp = vt->modal_cps[lr][lc] ? vt->modal_cps[lr][lc] : ' ';
+        cell.attr = vt->modal_attrs[lr][lc];
+        if (cell.attr & VT_ATTR_REVERSE) {
+            // Campo de entrada: texto oscuro sobre fondo claro.
+            cell.attr &= ~(VT_ATTR_REVERSE | VT_ATTR_DEF_FG | VT_ATTR_DEF_BG);
+            cell.fg[0] = cell.fg[1] = cell.fg[2] = 0;
+            cell.bg[0] = cell.bg[1] = cell.bg[2] = 255;
+        }
+        return cell;
+    }
 
     // Non-VT elements follow their line_id, including into the scrollback.
     if (!has_mark) return cell;
@@ -1519,29 +1647,15 @@ static VtCell rendered_cell(Vt* vt, int r, int c, bool has_mark) {
                 break;
             }
             case EL_INPUT:
-            case EL_DIALOG: {
-                char line[VT_MARK_TEXT];
-                size_t cap = sizeof(line) - 2;
-                size_t used = strlen(m->text);
-                if (used > cap) used = cap;
-                memcpy(line, m->text, used);
-                size_t vlen = strlen(vt->modal_value);
-                if (used + vlen > cap) vlen = cap - used;
-                memcpy(line + used, vt->modal_value, vlen);
-                used += vlen;
-                line[used++] = vt->modal_active && m->id == vt->modal_id ? '_' : ' ';
-                line[used] = '\0';
-                int count = decode_utf8(line, glyphs, VT_MARK_TEXT);
-                if (c >= count) continue;
-                cell.cp = glyphs[c];
-                style |= VT_ATTR_REVERSE;
-                break;
-            }
+            case EL_DIALOG:
+                // Modales se dibujan solo en la capa flotante.
+                continue;
             default:
                 continue;
         }
         cell.attr = style;
     }
+    if (vt->modal_h > 0) cell.attr |= VT_ATTR_FAINT;  // backdrop atenuado
     return cell;
 }
 
@@ -1562,6 +1676,7 @@ char* vt_render(Vt* vt) {
     char* buf = NULL;
     size_t len = 0, cap = 0;
     bool full = !vt->shadow_valid || vt->force_redraw;
+    build_modal(vt);
 
     if (full) {
         append(&buf, &len, &cap, "\x1b[2J", 4);
