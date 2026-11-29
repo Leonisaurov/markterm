@@ -402,6 +402,34 @@ static void test_clear_scrollback_3j(void) {
     puts("CSI 3J scrollback OK");
 }
 
+static void test_new_parity_gaps(void) {
+    Vt* vt = make_vt(4, 20);
+    // 24 SGR params: must not read past p[23].
+    const char* hostile = "\x1b[1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;38;2;1m";
+    vt_feed(vt, hostile, strlen(hostile));
+    char* frame = vt_render(vt);
+    assert(frame != NULL);
+    free(frame);
+
+    vt = make_vt(4, 20);
+    vt_feed(vt, "\x1b[?2004$p", strlen("\x1b[?2004$p"));
+    assert(strcmp(reply_buffer, "\x1b[?2004;0$y") == 0);
+    vt_feed(vt, "\x1b[?2004h\x1b[?2004$p", strlen("\x1b[?2004h\x1b[?2004$p"));
+    assert(strstr(reply_buffer, "\x1b[?2004;1$y") != NULL);
+
+    vt = make_vt(4, 20);
+    vt_feed(vt, "\x1b[?1002h\x1b[?1006h", strlen("\x1b[?1002h\x1b[?1006h"));
+    assert(vt_mouse_modes(vt) & VT_MOUSE_1002);
+    assert(vt_mouse_modes(vt) & VT_MOUSE_1006);
+
+    vt = make_vt(4, 20);
+    vt_feed(vt, "a\nb\nc\nd\ne\n", strlen("a\nb\nc\nd\ne\n"));
+    vt_feed(vt, "\x1b[?1049h", strlen("\x1b[?1049h"));
+    vt_scroll(vt, 5);
+    assert(vt->view == 0);
+    puts("new parity gaps OK");
+}
+
 int main(void) {
     test_plain_text();
     test_sgr_colors_and_attributes();
@@ -426,6 +454,7 @@ int main(void) {
     test_combining();
     test_utf8_mark();
     test_clear_scrollback_3j();
+    test_new_parity_gaps();
     puts("markterm vt OK");
     return 0;
 }

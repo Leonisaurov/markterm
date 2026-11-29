@@ -1,5 +1,5 @@
 CC ?= cc
-CFLAGS ?= -Wall -Wextra -std=c99
+CFLAGS ?= -O2 -Wall -Wextra -std=c99
 TI_DIR := vendor/terminal_interceptor
 TI_LIB := $(TI_DIR)/libterminal_interceptor.a
 

@@ -64,6 +64,10 @@ static void append_cp(char** buf, size_t* len, size_t* cap, uint32_t cp) {
     append(buf, len, cap, encoded, n);
 }
 
+static void mark_dirty(Vt* vt, int row) {
+    if (row >= 0 && row < VT_MAX_ROWS) vt->dirty_rows[row] = true;
+}
+
 static void blank_cell(Vt* vt, VtCell* cell) {
     cell->cp = ' ';
     cell->combining = 0;
@@ -145,6 +149,7 @@ static VtCell* current(Vt* vt) {
 
 static void erase(Vt* vt, int r1, int r2, int c1, int c2) {
     for (int r = r1; r <= r2; r++) {
+        mark_dirty(vt, r);
         VtCell* row = vt->in_alt ? vt->alt[r] : vt->cells[r];
         for (int c = c1; c <= c2; c++) clear_cell(&row[c]);
     }
@@ -153,6 +158,7 @@ static void erase(Vt* vt, int r1, int r2, int c1, int c2) {
 static void scroll_region(Vt* vt, int count, bool up) {
     if (count <= 0 || vt->bottom <= vt->top) return;
 
+    for (int r = vt->top; r <= vt->bottom; r++) mark_dirty(vt, r);
     for (int n = 0; n < count; n++) {
         // Each scrolled-off line keeps its identity in the scrollback.
         if (up && !vt->in_alt && vt->top == 0) {
@@ -224,6 +230,7 @@ static void put_cp(Vt* vt, uint32_t cp) {
         if (vt->autowrap) {
             vt->cx = 0;
             index_down(vt);
+            mark_dirty(vt, vt->cy);
         } else {
             vt->cx = vt->cols - 1;
         }
@@ -268,6 +275,7 @@ static void set_mark(Vt* vt, const char* text) {
             memset(m, 0, sizeof(*m));
             m->row = vt->cy;
             m->line_id = vt->line_ids[vt->cy];
+            mark_dirty(vt, vt->cy);
             m->pos = 0;
             m->cps = vt->default_cps > 0 ? vt->default_cps : 8;
             m->accum = 0;
@@ -289,6 +297,7 @@ static void set_separator(Vt* vt) {
             memset(m, 0, sizeof(*m));
             m->row = vt->cy;
             m->line_id = vt->line_ids[vt->cy];
+            mark_dirty(vt, vt->cy);
             m->active = true;
             m->separator = true;
             return;
@@ -305,6 +314,7 @@ static void clear_marks_on_row(Vt* vt, int row) {
     for (int m = 0; m < VT_MAX_MARKS; m++) {
         if (vt->marks[m].active && vt->marks[m].line_id == line_id) {
             vt->marks[m].active = false;
+            mark_dirty(vt, vt->marks[m].row);
         }
     }
 }
@@ -335,7 +345,7 @@ static void sgr(Vt* vt, const int* p, int count) {
         else if (v >= 30 && v <= 37) {
             memcpy(vt->fg, palette[v - 30], 3);
             vt->attr &= ~VT_ATTR_DEF_FG;
-        } else if (v == 38 && i + 2 < count && p[i + 1] == 2) {
+        } else if (v == 38 && i + 4 < count && p[i + 1] == 2) {
             vt->fg[0] = (uint8_t)p[i + 2];
             vt->fg[1] = (uint8_t)p[i + 3];
             vt->fg[2] = (uint8_t)p[i + 4];
@@ -354,7 +364,7 @@ static void sgr(Vt* vt, const int* p, int count) {
         } else if (v >= 40 && v <= 47) {
             memcpy(vt->bg, palette[v - 40], 3);
             vt->attr &= ~VT_ATTR_DEF_BG;
-        } else if (v == 48 && i + 2 < count && p[i + 1] == 2) {
+        } else if (v == 48 && i + 4 < count && p[i + 1] == 2) {
             vt->bg[0] = (uint8_t)p[i + 2];
             vt->bg[1] = (uint8_t)p[i + 3];
             vt->bg[2] = (uint8_t)p[i + 4];
@@ -388,6 +398,21 @@ static void set_scroll_region(Vt* vt, int top, int bottom) {
     vt->bottom = bottom;
     vt->cy = top;
     vt->cx = 0;
+}
+
+static int mode_status(Vt* vt, int mode) {
+    switch (mode) {
+        case 6: return vt->origin ? 1 : 0;
+        case 7: return vt->autowrap ? 1 : 0;
+        case 25: return vt->cursor_visible ? 1 : 0;
+        case 47: case 1047: case 1049: return vt->in_alt ? 1 : 0;
+        case 2004: return vt->bracketed_paste ? 1 : 0;
+        case 1000: return (vt->mouse_modes & VT_MOUSE_1000) ? 1 : 0;
+        case 1002: return (vt->mouse_modes & VT_MOUSE_1002) ? 1 : 0;
+        case 1003: return (vt->mouse_modes & VT_MOUSE_1003) ? 1 : 0;
+        case 1006: return (vt->mouse_modes & VT_MOUSE_1006) ? 1 : 0;
+        default: return 2;
+    }
 }
 
 static void csi(Vt* vt, const char* params, char final) {
@@ -516,7 +541,14 @@ static void csi(Vt* vt, const char* params, char final) {
                     if (p[i] == 25) vt->cursor_visible = set;
                     else if (p[i] == 7) vt->autowrap = set;
                     else if (p[i] == 6) vt->origin = set;
-                    else if (p[i] == 2004) vt->bracketed_paste = set;
+                    else if (p[i] == 1000 || p[i] == 1002 ||
+                             p[i] == 1003 || p[i] == 1006) {
+                        unsigned int flag = p[i] == 1000 ? VT_MOUSE_1000 :
+                                            p[i] == 1002 ? VT_MOUSE_1002 :
+                                            p[i] == 1003 ? VT_MOUSE_1003 : VT_MOUSE_1006;
+                        if (set) vt->mouse_modes |= flag;
+                        else vt->mouse_modes &= ~flag;
+                    } else if (p[i] == 2004) vt->bracketed_paste = set;
                     else if (p[i] == 1047 || p[i] == 1049 || p[i] == 47) {
                         if (vt->in_alt != set) {
                             if (set) {
@@ -524,6 +556,11 @@ static void csi(Vt* vt, const char* params, char final) {
                                 vt->alt_y = vt->cy;
                                 vt->cx = 0;
                                 vt->cy = 0;
+                                // The alternate screen has no scrollback.
+                                vt->hist_count = 0;
+                                vt->hist_head = 0;
+                                vt->view = 0;
+                                reset_lines(vt);
                             } else {
                                 vt->cx = vt->alt_x;
                                 vt->cy = vt->alt_y;
@@ -573,6 +610,12 @@ static void csi(Vt* vt, const char* params, char final) {
                 vt->cursor_visible = true;
                 vt->autowrap = true;
                 vt->origin = false;
+            } else if (strchr(params, '$') != NULL) {  // DECRQM
+                int mode = atoi(params + (params[0] == '?' ? 1 : 0));
+                char report[32];
+                int n = snprintf(report, sizeof(report), "\x1b[?%d;%d$y",
+                                 mode, mode_status(vt, mode));
+                if (n > 0) reply(vt, report, (size_t)n);
             }
             break;
         default: break;
@@ -582,6 +625,7 @@ static void csi(Vt* vt, const char* params, char final) {
     if (vt->cx >= vt->cols) vt->cx = vt->cols - 1;
     if (vt->cy < 0) vt->cy = 0;
     if (vt->cy >= vt->rows) vt->cy = vt->rows - 1;
+    mark_dirty(vt, vt->cy);
 }
 
 static void esc(Vt* vt, char final) {
@@ -608,6 +652,7 @@ static void esc(Vt* vt, char final) {
             vt->bracketed_paste = false;
             vt->cursor_visible = true;
             for (int r = 0; r < VT_MAX_ROWS; r++) {
+                mark_dirty(vt, r);
                 for (int c = 0; c < VT_MAX_COLS; c++) clear_cell(&vt->cells[r][c]);
             }
             reset_state(vt);
@@ -665,14 +710,22 @@ static void finish_osc(Vt* vt) {
 }
 
 void vt_feed(Vt* vt, const char* data, size_t len) {
-    if (len > 0) vt->dirty = true;
+    if (len > 0) {
+        vt->dirty = true;
+        mark_dirty(vt, vt->cy);
+        // Large chunks can cross many rows; marking the whole (small) grid
+        // once per chunk is cheaper than a check on every character.
+        if (len > 64) {
+            for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
+        }
+    }
     for (size_t i = 0; i < len; i++) {
         unsigned char ch = (unsigned char)data[i];
         switch (vt->state) {
             case S_GROUND:
                 if (ch == 27) vt->state = S_ESC;
                 else if (ch == '\r') vt->cx = 0;
-                else if (ch == '\n') index_down(vt);
+                else if (ch == '\n') { index_down(vt); mark_dirty(vt, vt->cy); }
                 else if (ch == '\b') { if (vt->cx > 0) vt->cx--; }
                 else if (ch == '\t') {
                     for (int c = vt->cx + 1; c < vt->cols; c++) {
@@ -731,6 +784,7 @@ void vt_tick(Vt* vt) {
             m->accum -= 40;
             m->pos++;
             if (m->pos > vt->cols) m->pos = -m->len;
+            mark_dirty(vt, m->row);
             vt->dirty = true;
         }
     }
@@ -755,6 +809,15 @@ static VtCell* row_at(Vt* vt, int r) {
     return vt->in_alt ? vt->alt[screen_row] : vt->cells[screen_row];
 }
 
+unsigned int vt_mouse_modes(const Vt* vt) { return vt->mouse_modes; }
+
+bool vt_has_active_marks(const Vt* vt) {
+    for (int i = 0; i < VT_MAX_MARKS; i++) {
+        if (vt->marks[i].active) return true;
+    }
+    return false;
+}
+
 bool vt_take_title(Vt* vt) {
     if (!vt->title_dirty) return false;
     vt->title_dirty = false;
@@ -764,10 +827,12 @@ bool vt_take_title(Vt* vt) {
 void vt_snap_to_bottom(Vt* vt) {
     if (vt->view == 0) return;
     vt->view = 0;
+    for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
     vt->dirty = true;
 }
 
 void vt_scroll(Vt* vt, int delta) {
+    if (vt->in_alt) return;  // alternate screen has no scrollback
     int before = vt->view;
     vt->view += delta;
     if (vt->view < 0) vt->view = 0;
@@ -776,6 +841,7 @@ void vt_scroll(Vt* vt, int delta) {
         // No full clear here: the differential renderer already compares
         // against the previously displayed view and only rewrites changed
         // cells. Clearing produced huge bursts and visible corruption.
+        for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
         vt->dirty = true;
     }
 }
@@ -895,6 +961,8 @@ char* vt_render(Vt* vt) {
     uint8_t last_fg[3] = {0}, last_bg[3] = {0};
 
     for (int r = 0; r < vt->rows; r++) {
+        if (!full && !vt->dirty_rows[r]) continue;
+        vt->dirty_rows[r] = false;
         for (int c = 0; c < vt->cols; c++) {
             VtCell cell = rendered_cell(vt, r, c, mark_rows[r]);
             if (!full && cell_equal(&cell, &vt->shadow[r][c])) {

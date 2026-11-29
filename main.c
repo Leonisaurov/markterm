@@ -36,6 +36,29 @@ typedef struct {
     bool mouse_forward;
 } Input;
 
+static void forward_to_child(char* forward, size_t* forward_len,
+                             const char* data, size_t len) {
+    if (*forward_len + len >= 4096) return;
+    memcpy(forward + *forward_len, data, len);
+    *forward_len += len;
+}
+
+static void forward_mouse(Vt* vt, const char* seq, size_t len,
+                          char* forward, size_t* forward_len) {
+    unsigned int modes = vt_mouse_modes(vt);
+    if ((modes & (VT_MOUSE_1000 | VT_MOUSE_1002 | VT_MOUSE_1003)) == 0) return;
+    if (modes & VT_MOUSE_1006) {
+        forward_to_child(forward, forward_len, seq, len);
+        return;
+    }
+    // The child asked for X10 but the host sends SGR: translate.
+    int button = 0, col = 0, row = 0;
+    sscanf(seq + 3, "%d;%d;%d", &button, &col, &row);
+    char x10[6] = {27, '[', 'M', (char)(button + 32),
+                   (char)(col + 32), (char)(row + 32)};
+    forward_to_child(forward, forward_len, x10, sizeof(x10));
+}
+
 static void vt_reply(const char* data, size_t len, void* ctx) {
     int* master = ctx;
     ti_write_all(*master, data, len);
@@ -76,13 +99,15 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
             else if (page_down || wheel_down) vt_scroll(vt, -5);
             else if (x10_mouse) {
                 in->mouse_bytes = 3;
-                in->mouse_forward = true;
-                if (*forward_len + in->len < 4096) {
-                    memcpy(forward + *forward_len, in->seq, in->len);
-                    *forward_len += in->len;
+                in->mouse_forward =
+                    (vt_mouse_modes(vt) &
+                     (VT_MOUSE_1000 | VT_MOUSE_1002 | VT_MOUSE_1003)) != 0;
+                if (in->mouse_forward) {
+                    forward_to_child(forward, forward_len, in->seq, in->len);
                 }
-            }
-            else {
+            } else if (c == 'M' && strncmp(in->seq, "\x1b[<", 4) == 0) {
+                forward_mouse(vt, in->seq, in->len, forward, forward_len);
+            } else {
                 vt_snap_to_bottom(vt);
                 if (strcmp(in->seq, "\x1b[200~") == 0) in->paste = true;
                 else if (strcmp(in->seq, "\x1b[201~") == 0) in->paste = false;
@@ -230,7 +255,9 @@ int main(int argc, char** argv) {
         fds[1].events = POLLIN;
         fds[1].revents = 0;
 
-        int ret = poll(fds, 2, 25);
+        // No animation: sleep until real input arrives instead of waking
+        // 40 times a second. With a running mark, poll at the tick rate.
+        int ret = poll(fds, 2, vt_has_active_marks(&vt) ? 25 : 1000);
         if (ret == -1 && errno != EINTR) break;
 
         if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
