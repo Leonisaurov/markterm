@@ -1103,13 +1103,20 @@ bool vt_take_clipboard(Vt* vt, char* out, size_t cap) {
     return true;
 }
 
-static void show_event(Vt* vt, const char* text) {
-    int row = vt->rows - 1;
+// Events are written on the element's own line, never on the shell prompt.
+static void show_event(Vt* vt, int line_id, const char* text, int start_col) {
+    (void)start_col;
+    int row = -1;
+    for (int r = 0; r < vt->rows; r++) {
+        if (line_id_at(vt, r) == line_id) { row = r; break; }
+    }
+    if (row < 0) return;
+    size_t n = strlen(text);
+    int col = n < (size_t)vt->cols ? vt->cols - (int)n - 1 : 0;
     VtCell* cells = vt->in_alt ? vt->alt[row] : vt->cells[row];
-    for (int c = 0; c < vt->cols; c++) clear_cell(&cells[c]);
-    for (int c = 0; text[c] != '\0' && c < vt->cols; c++) {
+    for (int c = col; c < vt->cols && text[c - col] != '\0'; c++) {
         blank_cell(vt, &cells[c]);
-        cells[c].cp = (unsigned char)text[c];
+        cells[c].cp = (unsigned char)text[c - col];
         cells[c].attr |= VT_ATTR_BOLD;
     }
     mark_dirty(vt, row);
@@ -1144,8 +1151,8 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
         char out[VT_MARK_TEXT + 32];
         int n = snprintf(out, sizeof(out), "\x1b]9905;%s\x07", m->url);
         if (n > 0) reply(vt, out, (size_t)n);
-        snprintf(out, sizeof(out), "ENLACE: %s", m->url);
-        show_event(vt, out);
+        snprintf(out, sizeof(out), "URL: %s", m->url);
+        show_event(vt, m->line_id, out, m->len + 2);
         return true;
     }
     if (m->kind == EL_BUTTON) {
@@ -1156,7 +1163,7 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
         run_action(vt, m->body);
         snprintf(out, sizeof(out), "BOTON %d: %s", m->id,
                  m->body[0] ? m->body : "click");
-        show_event(vt, out);
+        show_event(vt, m->line_id, out, (int)strlen(m->text) + 6);
         return true;
     }
     if (m->kind == EL_DETAILS) {
@@ -1164,7 +1171,7 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
         char out[128];
         snprintf(out, sizeof(out), "DETALLES %d: %s", m->id,
                  m->value ? "expandido" : "plegado");
-        show_event(vt, out);
+        show_event(vt, m->line_id, out, (int)strlen(m->text) + 4);
         mark_dirty_for_line(vt, m->line_id);
         vt->dirty = true;
         return true;
@@ -1199,7 +1206,11 @@ void vt_modal_feed(Vt* vt, unsigned char c) {
         snprintf(out, sizeof(out), "%s %s: %s",
                  vt->modal_kind == EL_INPUT ? "INPUT" : "DIALOGO",
                  "valor", vt->modal_value);
-        show_event(vt, out);
+        VtMark* modal = find_element(vt, vt->modal_id);
+        int col = modal != NULL ? (int)strlen(modal->text) +
+                                   (int)strlen(vt->modal_value) + 2 : 0;
+        show_event(vt, modal != NULL ? modal->line_id : vt->line_ids[vt->cy],
+                   out, col);
         vt->modal_active = false;
         return;
     }

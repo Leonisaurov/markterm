@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Registra un botón y termina; markterm muestra la acción al hacer clic."""
+import os
 import sys
 
 from markterm_osc import emit, read_reply, require_markterm
@@ -12,6 +13,7 @@ if len(args) < 3:
 
 bid, label = args[0], args[1]
 action = " ".join(args[2:]) or "click"
+os.write(1, b"\n")
 emit("9908;%s;%s;%s" % (bid, label, action))
 print("Botón listo: %s (clic = %s)" % (label, action), flush=True)
 

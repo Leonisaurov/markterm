@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Registra un enlace y termina; markterm muestra la URL al hacer clic."""
+import os
 import sys
 
 from markterm_osc import emit, read_reply, require_markterm
@@ -11,6 +12,7 @@ if len(args) < 2:
     raise SystemExit("uso: markterm-link.py [--listen] <url> <etiqueta>")
 
 url, label = args[0], " ".join(args[1:])
+os.write(1, b"\n")
 emit("9905;%s;%s" % (url, label))
 print("Enlace listo: %s" % label, flush=True)
 

@@ -374,7 +374,7 @@ int main(int argc, char** argv) {
             } else if (n == 0 || (n < 0 && errno != EINTR)) {
                 if (vt_has_active_marks(&vt) && !child_gone) {
                     child_gone = true;
-                } else {
+                } else if (!child_gone) {
                     break;
                 }
             }
@@ -406,7 +406,7 @@ int main(int argc, char** argv) {
             pid_t reaped = waitpid(pty.child, &status, WNOHANG);
             if (reaped == pty.child) {
                 pty.child = -1;
-                if (vt_has_active_marks(&vt) && !child_gone) {
+                if (vt_has_active_marks(&vt) || child_gone) {
                     // Keep the elements alive like HTML components; the
                     // wrapped command has exited but its elements persist.
                     child_gone = true;

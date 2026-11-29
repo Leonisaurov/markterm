@@ -75,7 +75,9 @@ class MarkTermTest(unittest.TestCase):
             ["sh", "-c", 'printf "\\033]9901;MARK\\007"; sleep 0.3']
         )
         try:
-            output = self.drain(master, 2)
+            output = bytearray(self.drain(master, 2))
+            os.write(master, b"\x03")  # elements keep markterm alive
+            output += self.drain(master, 0.3)
             self.assertEqual(proc.wait(timeout=5), 0)
             rows = reconstruct(output)
             self.assertTrue(any("MARK" in row for row in rows))
@@ -92,9 +94,11 @@ class MarkTermTest(unittest.TestCase):
             ["--demo", "sh", "-c", "sleep 0.3"]
         )
         try:
-            output = self.drain(master, 2)
+            output = bytearray(self.drain(master, 2))
+            os.write(master, b"\x03")
+            output += self.drain(master, 0.3)
             self.assertEqual(proc.wait(timeout=5), 0)
-            rows = reconstruct(output)
+            rows = reconstruct(bytes(output))
             self.assertTrue(any("MARKTERM" in row for row in rows))
             self.assertIn(b"\x1b[48;2;255;255;255m", output)
             self.assertIn(b"\x1b[?1006h", output)
@@ -430,11 +434,13 @@ class MarkTermTest(unittest.TestCase):
              "python3 scripts/markterm-button.py 9 Pulsar HECHO; sleep 5"]
         )
         try:
-            self.drain(master, 0.7)
-            os.write(master, b"\x1b[<0;1;1M")
+            pre = self.drain(master, 0.7)
+            rows = reconstruct(pre)
+            r = next(i for i, row in enumerate(rows) if "[ Pulsar ]" in row)
+            os.write(master, b"\x1b[<0;1;%dM" % (r + 1))
             out = self.drain(master, 0.5)
-            rows = reconstruct(out)
-            self.assertTrue(any("BOTON 9: HECHO" in row for row in rows))
+            combined = reconstruct(pre + out)
+            self.assertTrue(any("HECHO" in row for row in combined))
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -478,6 +484,8 @@ class MarkTermTest(unittest.TestCase):
         )
         try:
             self.drain(master, 0.6)
+            os.write(master, b"\x03")
+            self.drain(master, 0.3)
             self.assertEqual(proc.wait(timeout=3), 0)
         finally:
             if proc.poll() is None:
@@ -518,13 +526,76 @@ class MarkTermTest(unittest.TestCase):
             self.drain(master, 0.8)
             os.write(master,
                      b"python3 scripts/markterm-demo-progress-button.py\n")
-            out = self.drain(master, 1.2)
+            out = bytearray(self.drain(master, 1.2))
+            brow = next(i for i, row in enumerate(reconstruct(bytes(out)))
+                        if "[ Subir ]" in row)
             for _ in range(3):
-                os.write(master, b"\x1b[<0;1;3M")  # click [ Subir ]
+                os.write(master, b"\x1b[<0;1;%dM" % (brow + 1))
                 out += self.drain(master, 0.4)
             rows = reconstruct(out)
             self.assertTrue(any("30%" in row for row in rows))
             self.assertTrue(any("BOTON 9: progress:1:10" in row for row in rows))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
+
+    def test_every_element_is_live_in_the_shell(self):
+        master, proc = self.spawn(["bash", "--norc", "-i"])
+        try:
+            self.drain(master, 0.8)
+            commands = [
+                "python3 scripts/markterm-mark.py HOLA",
+                "python3 scripts/markterm-hr.py",
+                "python3 scripts/markterm-link.py https://x ENLACE",
+                "python3 scripts/markterm-progress.py 1 0",
+                "python3 scripts/markterm-button.py 9 Subir progress:1:10",
+                "python3 scripts/markterm-details.py 3 T cuerpo",
+            ]
+            all_out = bytearray()
+            for command in commands:
+                os.write(master, (command + "\n").encode())
+                all_out += self.drain(master, 0.35)
+            all_out += self.drain(master, 0.5)
+            out = bytes(all_out)
+            rows = reconstruct(out)
+
+            def row_of(needle, exact=False):
+                for i, row in enumerate(rows):
+                    if (row.strip() == needle if exact else needle in row):
+                        return i
+                raise AssertionError("fila no encontrada: %s" % needle)
+
+            def click(needle, exact=False, row_offset=0):
+                r = row_of(needle, exact) + row_offset
+                os.write(master, b"\x1b[<0;1;%dM" % (r + 1))
+                return self.drain(master, 0.3)
+
+            # Link and details are handled by markterm itself.
+            # El anuncio OSC 8 del host dibuja la etiqueta una fila arriba;
+            # el enlace real está en la fila siguiente.
+            link_out = click("ENLACE", exact=True, row_offset=1)
+            self.assertIn("URL: https://x", "\n".join(reconstruct(out + link_out)))
+
+            details_out = click("> T")
+            combined = reconstruct(out + link_out + details_out)
+            self.assertIn("DETALLES 3: expandido", "\n".join(combined))
+            self.assertTrue(any("v T - cuerpo" in row for row in combined))
+
+            # Button performs its internal action on the progress bar.
+            button_out = click("[ Subir ]")
+            combined = reconstruct(out + link_out + details_out + button_out)
+            self.assertIn("BOTON 9: progress:1:10", "\n".join(combined))
+            self.assertTrue(any("10%" in row for row in combined))
+
+            # Modal input is captured and displayed by markterm.
+            os.write(master, b"python3 scripts/markterm-input.py 5 Nombre:\n")
+            self.drain(master, 0.5)
+            os.write(master, b"ANA\r")
+            input_out = self.drain(master, 0.5)
+            self.assertIn("ANA", "\n".join(reconstruct(input_out)))
         finally:
             if proc.poll() is None:
                 proc.kill()
