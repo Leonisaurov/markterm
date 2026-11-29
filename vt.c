@@ -71,6 +71,9 @@ static void dirty_modal_rows(Vt* vt);
 static bool in_modal(Vt* vt, int r, int c);
 static bool in_toast(Vt* vt, int r, int c);
 static bool overlay_click(Vt* vt, int row, int col);
+static VtMark* place_inline_element(Vt* vt, int kind, int id);
+static void show_event_ex(Vt* vt, int line_id, const char* text,
+                          int start_col, bool force);
 
 static void mark_dirty(Vt* vt, int row) {
     if (row >= 0 && row < VT_MAX_ROWS) vt->dirty_rows[row] = true;
@@ -136,7 +139,7 @@ void vt_init(Vt* vt, int rows, int cols) {
     vt->cursor_shown_x = -1;
     vt->cursor_shown_y = -1;
     vt->events_enabled = false;
-    vt->next_auto_id = VT_MAX_MARKS + 1;
+    vt->next_auto_id = 100000;  /* lejos de los ids de usuario */
     for (int r = 0; r < VT_MAX_ROWS; r++) {
         for (int c = 0; c < VT_MAX_COLS; c++) clear_cell(&vt->cells[r][c]);
     }
@@ -969,6 +972,18 @@ static void finish_osc(Vt* vt) {
             m->value = atoi(f[1]);
             vt->dirty = true;
         }
+    } else if (strncmp(vt->osc, "9921;", 5) == 0) {
+        // Crea siempre una barra nueva con id único (nunca colisiona).
+        char* f[4];
+        int n = osc_fields(vt->osc + 5, f, 4);
+        VtMark* m = alloc_element(vt, EL_PROGRESS, vt->next_auto_id++);
+        if (m != NULL && n > 0) {
+            m->value = atoi(f[0]);
+            if (m->value < 0) m->value = 0;
+            if (m->value > 100) m->value = 100;
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
     } else if (strncmp(vt->osc, "9908;", 5) == 0) {
         char* f[4];
         int n = osc_fields(vt->osc + 5, f, 4);
@@ -1373,8 +1388,13 @@ bool vt_take_clipboard(Vt* vt, char* out, size_t cap) {
 // Events are written on the element's own line, never on the shell prompt.
 // Silenced by default: interactions must not spam the terminal.
 static void show_event(Vt* vt, int line_id, const char* text, int start_col) {
+    show_event_ex(vt, line_id, text, start_col, false);
+}
+
+static void show_event_ex(Vt* vt, int line_id, const char* text,
+                          int start_col, bool force) {
     (void)start_col;
-    if (!vt->events_enabled) return;
+    if (!vt->events_enabled && !force) return;
     int row = -1;
     for (int r = 0; r < vt->rows; r++) {
         if (line_id_at(vt, r) == line_id) { row = r; break; }
@@ -1416,6 +1436,25 @@ static void announce_link(Vt* vt, const char* url, const char* label) {
                      "\x1b]8;;%.*s\x07%.*s\x1b]8;;\x07",
                      (int)ulen, url, (int)tlen, label);
     if (n > 0) vt->link_host_dirty = true;
+}
+
+// Crea un componente inline justo debajo del elemento que ejecuta la acción.
+// Inserta una línea real (como <details>) en vez de avanzar el cursor: así el
+// prompt y el contenido posterior bajan juntos y el cursor sigue alineado.
+static VtMark* place_inline_element(Vt* vt, int kind, int id) {
+    int at = vt->action_row > 0 ? vt->action_row : vt->cy;
+    if (at < 0 || at >= vt->rows) at = vt->cy;
+    if (at + 1 >= vt->rows) {
+        scroll_region(vt, 1, true);
+        at = vt->rows - 2;
+    }
+    if (insert_blank_lines(vt, at, 1) <= 0) return NULL;
+    VtMark* m = alloc_element(vt, kind, id);
+    if (m == NULL) return NULL;
+    m->row = at + 1;
+    m->line_id = vt->line_ids[at + 1];
+    mark_dirty(vt, at + 1);
+    return m;
 }
 
 static void run_single_action(Vt* vt, char* action) {
@@ -1463,36 +1502,16 @@ static void run_single_action(Vt* vt, char* action) {
             dirty_modal_rows(vt);
         }
     } else if (strcmp(f[0], "details") == 0 && n > 3) {
-        // El elemento se crea aquí mismo: abre hueco y baja lo que sigue.
-        int at = vt->action_row > 0 ? vt->action_row : vt->cy;
-        if (at < 0 || at >= vt->rows) at = vt->cy;
-        if (at + 1 >= vt->rows) {
-            // La última fila no tiene sitio debajo: desplaza primero la
-            // pantalla para conservar el botón como línea visible/histórica.
-            scroll_region(vt, 1, true);
-            at = vt->rows - 2;
-        }
-        int inserted = insert_blank_lines(vt, at, 1);
-        VtMark* m = alloc_element(vt, EL_DETAILS, atoi(f[1]));
+        VtMark* m = place_inline_element(vt, EL_DETAILS, atoi(f[1]));
         if (m == NULL) return;
-        if (inserted <= 0) {
-            m->active = false;
-            return;
-        }
-        {
-            m->row = at + 1;
-            m->line_id = vt->line_ids[at + 1];
-            mark_dirty(vt, at + 1);
-            set_element_text(m, f[2]);
-            size_t len = strlen(f[3]);
-            if (len >= sizeof(m->body)) len = sizeof(m->body) - 1;
-            memcpy(m->body, f[3], len);
-            m->body[len] = '\0';
-            m->value = 0;
-        }
+        set_element_text(m, f[2]);
+        size_t len = strlen(f[3]);
+        if (len >= sizeof(m->body)) len = sizeof(m->body) - 1;
+        memcpy(m->body, f[3], len);
+        m->body[len] = '\0';
+        m->value = 0;
     } else if (strcmp(f[0], "link") == 0 && n > 2) {
-        index_down(vt);
-        VtMark* m = alloc_element(vt, EL_LINK, 0);
+        VtMark* m = place_inline_element(vt, EL_LINK, 0);
         if (m != NULL) {
             size_t len = strlen(f[1]);
             if (len >= sizeof(m->url)) len = sizeof(m->url) - 1;
@@ -1502,16 +1521,14 @@ static void run_single_action(Vt* vt, char* action) {
             announce_link(vt, m->url, m->text);
         }
     } else if (strcmp(f[0], "mark") == 0 && n > 1) {
-        index_down(vt);
-        VtMark* m = alloc_element(vt, EL_MARK, 0);
+        VtMark* m = place_inline_element(vt, EL_MARK, 0);
         if (m != NULL) {
             set_element_text(m, f[1]);
             m->pos = 0;
             m->cps = vt->default_cps > 0 ? vt->default_cps : 8;
         }
     } else if (strcmp(f[0], "hr") == 0) {
-        index_down(vt);
-        alloc_element(vt, EL_HR, 0);
+        place_inline_element(vt, EL_HR, 0);
     } else if (strcmp(f[0], "check") == 0 && n > 1) {
         VtMark* m = find_element(vt, atoi(f[1]));
         if (m != NULL && m->kind == EL_CHECKBOX) {
@@ -1619,7 +1636,9 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
     if (m->kind == EL_LINK) {
         char out[VT_MARK_TEXT + 32];
         snprintf(out, sizeof(out), "URL: %s", m->url);
-        show_event(vt, m->line_id, out, m->len + 2);
+        // El enlace es la acción visible del componente: mostrar la URL no
+        // es un log de eventos y no depende de MARKTERM_EVENTS.
+        show_event_ex(vt, m->line_id, out, m->len + 2, true);
         return true;
     }
     if (m->kind == EL_BUTTON) {

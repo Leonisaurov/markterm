@@ -13,7 +13,7 @@ Estado: **todos implementados** (ronda `ebfdeb0` + commit de elementos). `✓` =
 | `<hr>` | `OSC 9903 BEL` | línea blanca a todo lo ancho | salida pura | implementado |
 | velocidad | `OSC 9904;<cps> BEL` | cps por defecto (1..60) | salida pura | implementado |
 | `<a>` | `OSC 9905;<url>;<label> BEL` | run subrayado anclado a línea; emite `OSC 8` al host | clic → `OSC 52` al portapapeles; **no captura teclado** | 1 |
-| `<progress>` | `OSC 9907;<id>;<0..100> BEL` | barra reutilizando `VtMark` | salida pura, riesgo cero | 2 |
+| `<progress>` | `OSC 9907;<id>;<0..100> BEL` (actualiza por id), `OSC 9921;<0..100> BEL` (crea siempre con id único) | barra reutilizando `VtMark`; ids de markterm ≥ 100000 no colisionan con los de usuario | salida pura, riesgo cero | 2 |
 | `<button>` | `OSC 9908;<id>;<label> BEL`, `OSC 9909;<id>;<0/1> BEL` | región clicable; enable/disable | clic → `OSC 9910;<id>;click BEL` al hijo; **solo ratón**, Enter sigue a la shell | 3 |
 | `<details>` | `OSC 9913;<id>;<summary>;<linea1~linea2…> BEL` | bloque plegable real: al expandir inserta líneas y desplaza el resto hacia abajo; al plegar lo revierte | clic cambia el estado | 4 |
 | `<input>` / `<dialog>` | `OSC 9911/9912;<id>;<prompt> BEL` | modal flotante centrado, con borde y campo resaltado, que captura entrada hasta CR o ESC (cancela) | telón atenuado detrás; `OSC 9914;<id>;begin/end` abre/cierra; sin log por defecto (`MARKTERM_EVENTS=1` lo habilita); implementado | 5 |

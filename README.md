@@ -59,6 +59,7 @@ $ python3 scripts/markterm-speed.py 12
 $ python3 scripts/markterm-link.py https://example.com ENLACE
 $ python3 scripts/markterm-progress.py 1 10
 $ python3 scripts/markterm-progress-set.py 1 90
+$ python3 scripts/markterm-progress-new.py 40   # barra nueva con id único
 $ python3 scripts/markterm-button.py 9 Pulsar "HECHO"
 $ python3 scripts/markterm-details.py 3 Resumen "cuerpo"
 $ python3 scripts/markterm-input.py 5 "Nombre:"

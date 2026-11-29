@@ -50,6 +50,11 @@ def reconstruct(data):
     return ["".join(row).rstrip() for row in screen]
 
 
+def prompt_rows(rows):
+    return [i for i, row in enumerate(rows)
+            if "❯" in row or "bash-" in row]
+
+
 def last_cursor(data):
     """Última posición de cursor (1-based) emitida en un fragmento VT."""
     matches = re.findall(rb"\x1b\[(\d+);(\d+)H", data)
@@ -582,10 +587,13 @@ class MarkTermTest(unittest.TestCase):
             rows = reconstruct(out)
 
             def row_of(needle, exact=False):
-                for i, row in enumerate(rows):
-                    if (row.strip() == needle if exact else needle in row):
-                        return i
-                raise AssertionError("fila no encontrada: %s" % needle)
+                # El anuncio OSC 8 del host duplica la etiqueta arriba; el
+                # enlace real es siempre la última coincidencia exacta.
+                hits = [i for i, row in enumerate(rows)
+                        if (row.strip() == needle if exact else needle in row)]
+                if not hits:
+                    raise AssertionError("fila no encontrada: %s" % needle)
+                return hits[-1] if exact else hits[0]
 
             def click(needle, exact=False, row_offset=0):
                 r = row_of(needle, exact) + row_offset
@@ -650,10 +658,11 @@ class MarkTermTest(unittest.TestCase):
                 self.assertIn(label, joined)
 
             def row_of(needle):
-                for i, row in enumerate(rows):
-                    if row.strip() == needle or row.startswith(needle):
-                        return i
-                raise AssertionError("fila no encontrada: %s" % needle)
+                hits = [i for i, row in enumerate(rows)
+                        if row.strip() == needle or row.startswith(needle)]
+                if not hits:
+                    raise AssertionError("fila no encontrada: %s" % needle)
+                return hits[-1]
 
             def click_at(needle, offset=0):
                 nonlocal rows
@@ -885,6 +894,67 @@ class MarkTermTest(unittest.TestCase):
             self.assertTrue(any("╭" in row for row in after))
         finally:
             finish(master, proc)
+
+    def test_link_url_visible_and_chain_keeps_prompt_aligned(self):
+        # El enlace muestra su URL aunque MARKTERM_EVENTS esté apagado.
+        master, proc = self.spawn([], events=False)
+        out = bytearray()
+        try:
+            self.drain(master, 0.8)
+            os.write(master, b"python3 scripts/markterm-demo-toolbar.py\n")
+            out.extend(self.drain(master, 1.0))
+            rows = reconstruct(bytes(out))
+            r = max(i for i, row in enumerate(rows)
+                    if row.strip() == "Repo")
+            os.write(master, b"\x1b[<0;1;%dM" % (r + 1))
+            out.extend(self.drain(master, 0.5))
+            self.assertTrue(any("URL: https://" in row
+                                for row in reconstruct(bytes(out))))
+        finally:
+            if proc.poll() is None:
+                proc.kill(); proc.wait()
+            os.close(master)
+
+        # Las acciones inline bajan el prompt con el contenido: el cursor
+        # termina sobre el prompt, no desalineado.
+        master, proc = self.spawn([], events=False)
+        out = bytearray()
+        try:
+            self.drain(master, 0.8)
+            os.write(master, b"python3 scripts/markterm-demo-chain.py\n")
+            out.extend(self.drain(master, 1.0))
+            rows = reconstruct(bytes(out))
+            r = next(i for i, row in enumerate(rows) if "[ Mostrar ]" in row)
+            c0 = last_cursor(bytes(out))
+            p0 = prompt_rows(rows)
+            os.write(master, b"\x1b[<0;1;%dM" % (r + 1))
+            out.extend(self.drain(master, 0.5))
+            rows = reconstruct(bytes(out))
+            c1 = last_cursor(bytes(out))
+            p1 = prompt_rows(rows)
+            self.assertEqual(c1[0] - c0[0], p1[0] - p0[0])
+            self.assertEqual(c1[0] - 1, p1[0])
+        finally:
+            if proc.poll() is None:
+                proc.kill(); proc.wait()
+            os.close(master)
+
+        # Dos barras nuevas con ids únicos conviven sin colisión.
+        master, proc = self.spawn([], events=False)
+        out = bytearray()
+        try:
+            self.drain(master, 0.8)
+            for cmd in (b"python3 scripts/markterm-progress-new.py 20\n",
+                        b"python3 scripts/markterm-progress-new.py 80\n"):
+                os.write(master, cmd)
+                out.extend(self.drain(master, 0.6))
+            bars = [row for row in reconstruct(bytes(out)) if "%" in row]
+            self.assertTrue(any("20%" in row for row in bars))
+            self.assertTrue(any("80%" in row for row in bars))
+        finally:
+            if proc.poll() is None:
+                proc.kill(); proc.wait()
+            os.close(master)
 
     def test_exit_closes_markterm_with_active_elements(self):
         master, proc = self.spawn([], events=False)
