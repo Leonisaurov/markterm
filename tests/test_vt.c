@@ -128,8 +128,7 @@ static void test_mark_scroll_wrap_and_clear(void) {
     Vt* vt = make_vt(5, 20);
     vt_feed(vt, "\x1b]9901;MARK\x07", 12);
     char* first = vt_render(vt);
-    vt_tick(vt);
-    vt_tick(vt);
+    for (int i = 0; i < 10; i++) vt_tick(vt);
     char* later = vt_render(vt);
     assert(strcmp(first, later) != 0);
     assert(strstr(later, "MARK") != NULL);
@@ -200,8 +199,7 @@ static void test_mark_follows_scroll(void) {
     vt_feed(vt, "\n", 1);
     assert(vt_mark_active(vt, 0));
     assert(vt_mark_row(vt, 0) == 1);
-    vt_tick(vt);
-    vt_tick(vt);
+    for (int i = 0; i < 10; i++) vt_tick(vt);
     char* frame = vt_render(vt);
     assert(strstr(frame, "MARK") != NULL);
     free(frame);
@@ -229,6 +227,28 @@ static void test_differential_render(void) {
     puts("differential render OK");
 }
 
+static void test_speed_option(void) {
+    Vt* vt = make_vt(3, 20);
+    vt_feed(vt, "\x1b]9904;10\x07", strlen("\x1b]9904;10\x07"));
+    vt_feed(vt, "\x1b]9901;FAST\x07", strlen("\x1b]9901;FAST\x07"));
+    assert(vt->marks[0].cps == 10);
+    for (int i = 0; i < 40; i++) vt_tick(vt);
+    assert(vt->marks[0].pos == 9); /* -1 + 10 cells */
+    puts("speed option OK");
+}
+
+static void test_separator(void) {
+    Vt* vt = make_vt(3, 20);
+    vt_feed(vt, "\x1b]9903\x07", strlen("\x1b]9903\x07"));
+    assert(vt_mark_active(vt, 0));
+    char* frame = vt_render(vt);
+    assert(strstr(frame, "\x1b[48;2;255;255;255m") != NULL);
+    free(frame);
+    vt_feed(vt, "\x1b]9902\x07", strlen("\x1b]9902\x07"));
+    assert(!vt_mark_active(vt, 0));
+    puts("separator OK");
+}
+
 int main(void) {
     test_plain_text();
     test_sgr_colors_and_attributes();
@@ -243,6 +263,8 @@ int main(void) {
     test_split_osc_st();
     test_mark_follows_scroll();
     test_differential_render();
+    test_speed_option();
+    test_separator();
     puts("markterm vt OK");
     return 0;
 }

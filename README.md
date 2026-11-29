@@ -32,8 +32,14 @@ make test     # VT unit tests + PTY end-to-end smoke test
 
 ```
 ESC ] 9901 ; <text> BEL     register a <mark> on the current row
-ESC ] 9902 BEL              clear all marks
+ESC ] 9902 BEL              clear all marks and separators
+ESC ] 9903 BEL              draw a full-width white separator (<hr>) on this row
+ESC ] 9904 ; <cps> BEL      set default speed for new marks (1..60 cells/sec)
 ```
+
+`MARKTERM_SPEED=<cps>` sets the same default from the environment. Marks move
+at 8 cells/second by default; the screen and the host cursor are restored
+exactly as they were when markterm exits.
 
 For example:
 

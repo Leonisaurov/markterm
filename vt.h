@@ -33,10 +33,12 @@ typedef struct {
 typedef struct {
     int row;
     int pos;
-    int speed;
+    int cps;     /* cells per second */
+    int accum;   /* tick accumulator, 40 ticks per second */
     int len;
     char text[VT_MARK_TEXT];
     bool active;
+    bool separator; /* full-width white line (<hr>) */
 } VtMark;
 
 typedef struct {
@@ -58,6 +60,7 @@ typedef struct {
     uint8_t fg[3], bg[3];
     uint16_t attr;
     char title[256];
+    int default_cps;
     VtMark marks[VT_MAX_MARKS];
     void (*reply)(const char* data, size_t len, void* ctx);
     void* reply_ctx;

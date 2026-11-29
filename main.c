@@ -132,6 +132,14 @@ int main(int argc, char** argv) {
     vt.reply_ctx = &pty.master;
     signal(SIGWINCH, handle_winch);
 
+    const char* speed_env = getenv("MARKTERM_SPEED");
+    if (speed_env != NULL) {
+        int cps = atoi(speed_env);
+        if (cps >= 1 && cps <= 60) vt.default_cps = cps;
+    }
+
+    // Save the host cursor before taking over the alternate screen.
+    ti_write_all(STDOUT_FILENO, "\x1b[s", 3);
     const char* enter = "\x1b[?1049h\x1b[2J\x1b[H";
     ti_write_all(STDOUT_FILENO, enter, strlen(enter));
     draw(&vt);
@@ -198,7 +206,9 @@ int main(int argc, char** argv) {
         }
     }
 
-    const char* leave = "\x1b[?1049l\x1b[0m\x1b[?25h";
+    // Leave the alternate screen and give the host its cursor back exactly
+    // where it was, visible, with default attributes.
+    const char* leave = "\x1b[?1049l\x1b[0m\x1b[u\x1b[?25h";
     ti_write_all(STDOUT_FILENO, leave, strlen(leave));
     ti_pty_close(&pty);
     if (have_term) {

@@ -86,6 +86,7 @@ void vt_init(Vt* vt, int rows, int cols) {
     vt->cols = cols > 0 && cols <= VT_MAX_COLS ? cols : 80;
     reset_state(vt);
     vt->cursor_visible = true;
+    vt->default_cps = 8;
     vt->cursor_visible_last = true; /* host terminal starts with cursor shown */
     vt->cursor_shown_x = -1;
     vt->cursor_shown_y = -1;
@@ -194,13 +195,27 @@ static void set_mark(Vt* vt, const char* text) {
             memset(m, 0, sizeof(*m));
             m->row = vt->cy;
             m->pos = -1;
-            m->speed = 1;
+            m->cps = vt->default_cps > 0 ? vt->default_cps : 8;
+            m->accum = 0;
             size_t n = strlen(text);
             if (n >= VT_MARK_TEXT) n = VT_MARK_TEXT - 1;
             memcpy(m->text, text, n);
             m->text[n] = '\0';
             m->len = (int)n;
             m->active = true;
+            return;
+        }
+    }
+}
+
+static void set_separator(Vt* vt) {
+    for (int i = 0; i < VT_MAX_MARKS; i++) {
+        VtMark* m = &vt->marks[i];
+        if (!m->active) {
+            memset(m, 0, sizeof(*m));
+            m->row = vt->cy;
+            m->active = true;
+            m->separator = true;
             return;
         }
     }
@@ -473,7 +488,11 @@ static void utf8_byte(Vt* vt, unsigned char ch) {
 static void finish_osc(Vt* vt) {
     vt->osc[vt->olen] = '\0';
     if (strncmp(vt->osc, "9901;", 5) == 0) set_mark(vt, vt->osc + 5);
-    else if (strncmp(vt->osc, "9902", 4) == 0) {
+    else if (strncmp(vt->osc, "9903", 4) == 0) set_separator(vt);
+    else if (strncmp(vt->osc, "9904;", 5) == 0) {
+        int cps = atoi(vt->osc + 5);
+        if (cps >= 1 && cps <= 60) vt->default_cps = cps;
+    } else if (strncmp(vt->osc, "9902", 4) == 0) {
         for (int m = 0; m < VT_MAX_MARKS; m++) vt->marks[m].active = false;
     } else if (strncmp(vt->osc, "0;", 2) == 0 || strncmp(vt->osc, "2;", 2) == 0) {
         size_t n = strlen(vt->osc + 2);
@@ -540,10 +559,15 @@ void vt_feed(Vt* vt, const char* data, size_t len) {
 void vt_tick(Vt* vt) {
     for (int i = 0; i < VT_MAX_MARKS; i++) {
         VtMark* m = &vt->marks[i];
-        if (!m->active) continue;
-        m->pos += m->speed;
-        if (m->pos > vt->cols) m->pos = -m->len;
-        vt->dirty = true;
+        if (!m->active || m->separator) continue;
+        // 40 ticks per second; move at cps cells/second without drift.
+        m->accum += m->cps;
+        if (m->accum >= 40) {
+            m->accum -= 40;
+            m->pos++;
+            if (m->pos > vt->cols) m->pos = -m->len;
+            vt->dirty = true;
+        }
     }
 }
 
@@ -605,6 +629,15 @@ static VtCell rendered_cell(Vt* vt, int r, int c) {
         for (int i = 0; i < VT_MAX_MARKS; i++) {
             VtMark* m = &vt->marks[i];
             if (!m->active || m->row != r) continue;
+            if (m->separator) {
+                cell.cp = ' ';
+                cell.attr = VT_ATTR_DEF_FG;
+                memset(cell.fg, 0, 3);
+                cell.bg[0] = 255;
+                cell.bg[1] = 255;
+                cell.bg[2] = 255;
+                continue;
+            }
             int idx = c - m->pos;
             if (idx >= 0 && idx < m->len) {
                 cell.cp = (uint32_t)(unsigned char)m->text[idx];

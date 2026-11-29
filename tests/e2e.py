@@ -34,6 +34,8 @@ class MarkTermTest(unittest.TestCase):
                     break
             self.assertEqual(proc.wait(timeout=5), 0)
             self.assertIn(b"MARK", bytes(output))
+            self.assertIn(b"\x1b[s", bytes(output))
+            self.assertIn(b"\x1b[?1049l\x1b[0m\x1b[u\x1b[?25h", bytes(output))
         finally:
             if proc.poll() is None:
                 proc.kill()
