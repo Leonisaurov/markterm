@@ -66,6 +66,8 @@ class MarkTermTest(unittest.TestCase):
             self.assertEqual(proc.wait(timeout=5), 0)
             self.assertIn(b"MARKTERM", bytes(output))
             self.assertIn(b"\x1b[48;2;255;255;255m", bytes(output))
+            self.assertIn(b"\x1b[?1006h", bytes(output))
+            self.assertIn(b"\x1b[?1006l", bytes(output))
             positions = re.findall(rb"\x1b\[(\d+);(\d+)H", bytes(output))
             self.assertTrue(positions)
             self.assertGreaterEqual(int(positions[-1][0]), 3)  # shell row, not mark row
@@ -107,6 +109,40 @@ class MarkTermTest(unittest.TestCase):
             # Not echoed by the child as ^[[5;2~ (which was the bug).
             self.assertNotIn(b"^[[5;2~", before + after)
             # A scrollback view change forces a screen redraw.
+            self.assertGreater(after.count(b"\x1b[2J"), before.count(b"\x1b[2J"))
+        finally:
+            proc.kill()
+            proc.wait()
+            os.close(master)
+
+
+    def test_mouse_wheel_scrolls_back(self):
+        master, slave = pty.openpty()
+        proc = subprocess.Popen(
+            [str(BIN), "sh", "-c", "cat"],
+            stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+        )
+        os.close(slave)
+
+        def drain(seconds):
+            out = bytearray()
+            end = time.monotonic() + seconds
+            while time.monotonic() < end:
+                ready, _, _ = select.select([master], [], [], 0.05)
+                if ready:
+                    try:
+                        out.extend(os.read(master, 65536))
+                    except OSError:
+                        break
+            return bytes(out)
+
+        try:
+            drain(0.3)
+            for i in range(30):
+                os.write(master, ("line%02d\n" % i).encode())
+            before = drain(0.4)
+            os.write(master, b"\x1b[<64;1;1M")  # SGR wheel up
+            after = drain(0.4)
             self.assertGreater(after.count(b"\x1b[2J"), before.count(b"\x1b[2J"))
         finally:
             proc.kill()
