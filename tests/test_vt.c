@@ -297,6 +297,30 @@ static void test_clear_removes_marks(void) {
     puts("clear removes marks OK");
 }
 
+static void test_mark_reappears_in_scrollback(void) {
+    Vt* vt = make_vt(3, 20);
+    vt_feed(vt, "\x1b]9901;HL\x07", strlen("\x1b]9901;HL\x07"));
+    int marked_line = vt->line_ids[0];
+    assert(vt_mark_active(vt, 0));
+
+    vt_feed(vt, "a\nb\nc\nd\ne\n", strlen("a\nb\nc\nd\ne\n"));
+    assert(vt_mark_active(vt, 0));  // the mark follows its line into history
+
+    vt_scroll(vt, 5);  // go back to the marked line
+    vt->marks[0].pos = 5;
+    char* frame = vt_render(vt);
+    assert(strstr(frame, "HL") != NULL);
+    assert(vt_mark_active(vt, 0));
+    assert(vt->marks[0].line_id == marked_line);
+    free(frame);
+
+    vt_scroll(vt, -5);  // back to live screen
+    frame = vt_render(vt);
+    assert(frame != NULL);
+    free(frame);
+    puts("mark in scrollback OK");
+}
+
 int main(void) {
     test_plain_text();
     test_sgr_colors_and_attributes();
@@ -315,6 +339,7 @@ int main(void) {
     test_speed_option();
     test_separator();
     test_clear_removes_marks();
+    test_mark_reappears_in_scrollback();
     puts("markterm vt OK");
     return 0;
 }

@@ -60,8 +60,9 @@ printf '\033]9901;Hola markterm\007'
 ```
 
 The text advances one cell every 50 ms and reappears at the left edge after
-leaving the right edge. Marks are rendered with bold+underline and follow their
-line when the screen scrolls (they disappear once that line leaves the screen).
+leaving the right edge. Marks are rendered with bold+underline and are attached
+to a stable line identity: they follow their line into the scrollback and
+reappear (at their current offset) when that line is visible again.
 The underlying terminal cells are untouched, so normal output and scrollback
 still work. Oversized CSI parameters are clamped/saturated so malicious output
 cannot corrupt the screen buffer.

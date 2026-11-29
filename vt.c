@@ -69,6 +69,11 @@ static void reset_attributes(Vt* vt) {
     memset(vt->bg, 0, 3);
 }
 
+static void reset_lines(Vt* vt) {
+    for (int r = 0; r < VT_MAX_ROWS; r++) vt->line_ids[r] = r + 1;
+    vt->next_line_id = VT_MAX_ROWS + 1;
+}
+
 static void reset_state(Vt* vt) {
     reset_attributes(vt);
     vt->cx = 0;
@@ -85,6 +90,7 @@ void vt_init(Vt* vt, int rows, int cols) {
     vt->rows = rows > 0 && rows <= VT_MAX_ROWS ? rows : 24;
     vt->cols = cols > 0 && cols <= VT_MAX_COLS ? cols : 80;
     reset_state(vt);
+    reset_lines(vt);
     vt->cursor_visible = true;
     vt->default_cps = 8;
     vt->cursor_visible_last = true; /* host terminal starts with cursor shown */
@@ -120,32 +126,39 @@ static void erase(Vt* vt, int r1, int r2, int c1, int c2) {
 }
 
 static void scroll_region(Vt* vt, int count, bool up) {
-    VtCell* src = vt->in_alt ? vt->alt[vt->top] : vt->cells[vt->top];
-    if (up && !vt->in_alt && vt->top == 0) {
-        VtCell saved[VT_MAX_COLS];
-        memcpy(saved, src, (size_t)vt->cols * sizeof(VtCell));
-        memcpy(vt->history[vt->hist_head], saved, (size_t)vt->cols * sizeof(VtCell));
-        vt->hist_head = (vt->hist_head + 1) % VT_SCROLLBACK;
-        if (vt->hist_count < VT_SCROLLBACK) vt->hist_count++;
-    }
+    if (count <= 0 || vt->bottom <= vt->top) return;
+
     for (int n = 0; n < count; n++) {
+        // Each scrolled-off line keeps its identity in the scrollback.
+        if (up && !vt->in_alt && vt->top == 0) {
+            memcpy(vt->history[vt->hist_head], vt->cells[0],
+                   (size_t)vt->cols * sizeof(VtCell));
+            vt->history_line_ids[vt->hist_head] = vt->line_ids[0];
+            vt->hist_head = (vt->hist_head + 1) % VT_SCROLLBACK;
+            if (vt->hist_count < VT_SCROLLBACK) vt->hist_count++;
+        }
+
         for (int r = vt->top; r < vt->bottom; r++) {
             VtCell* a = vt->in_alt ? vt->alt[r] : vt->cells[r];
             VtCell* b = vt->in_alt ? vt->alt[r + 1] : vt->cells[r + 1];
             if (up) memcpy(a, b, (size_t)vt->cols * sizeof(VtCell));
             else memcpy(b, a, (size_t)vt->cols * sizeof(VtCell));
+            vt->line_ids[up ? r : r + 1] = vt->line_ids[up ? r + 1 : r];
         }
-        VtCell* edge = vt->in_alt ? vt->alt[up ? vt->bottom : vt->top]
-                                  : vt->cells[up ? vt->bottom : vt->top];
-        for (int c = 0; c < vt->cols; c++) clear_cell(&edge[c]);
 
-        // A <mark> belongs to its line: it follows the line when the
-        // screen scrolls and disappears once that line leaves the region.
+        int edge = up ? vt->bottom : vt->top;
+        VtCell* edge_row = vt->in_alt ? vt->alt[edge] : vt->cells[edge];
+        for (int c = 0; c < vt->cols; c++) clear_cell(&edge_row[c]);
+        vt->line_ids[edge] = vt->next_line_id++;
+
+        // Marks are attached to line_id, not to a screen row: keep them
+        // active so they reappear when their line is visible in scrollback.
         for (int m = 0; m < VT_MAX_MARKS; m++) {
             VtMark* mark = &vt->marks[m];
             if (!mark->active) continue;
             mark->row += up ? -1 : 1;
-            if (mark->row < vt->top || mark->row > vt->bottom) mark->active = false;
+            if (mark->row < 0) mark->row = 0;
+            if (mark->row >= vt->rows) mark->row = vt->rows - 1;
         }
     }
 }
@@ -194,6 +207,7 @@ static void set_mark(Vt* vt, const char* text) {
         if (!m->active) {
             memset(m, 0, sizeof(*m));
             m->row = vt->cy;
+            m->line_id = vt->line_ids[vt->cy];
             m->pos = 0;
             m->cps = vt->default_cps > 0 ? vt->default_cps : 8;
             m->accum = 0;
@@ -214,6 +228,7 @@ static void set_separator(Vt* vt) {
         if (!m->active) {
             memset(m, 0, sizeof(*m));
             m->row = vt->cy;
+            m->line_id = vt->line_ids[vt->cy];
             m->active = true;
             m->separator = true;
             return;
@@ -226,8 +241,9 @@ static void clear_marks(Vt* vt) {
 }
 
 static void clear_marks_on_row(Vt* vt, int row) {
+    int line_id = vt->line_ids[row];
     for (int m = 0; m < VT_MAX_MARKS; m++) {
-        if (vt->marks[m].active && vt->marks[m].row == row) {
+        if (vt->marks[m].active && vt->marks[m].line_id == line_id) {
             vt->marks[m].active = false;
         }
     }
@@ -473,6 +489,7 @@ static void esc(Vt* vt, char final) {
                 for (int c = 0; c < VT_MAX_COLS; c++) clear_cell(&vt->cells[r][c]);
             }
             reset_state(vt);
+            reset_lines(vt);
             break;
         }
         case 'H':
@@ -637,6 +654,14 @@ static void emit_sgr(char** buf, size_t* len, size_t* cap, uint16_t attr,
     }
 }
 
+static int line_id_at(Vt* vt, int r) {
+    if (vt->view == 0) return vt->line_ids[r];
+    int idx = vt->hist_count - vt->view + r;
+    if (idx < 0 || idx >= vt->hist_count) return -1;
+    int actual = (vt->hist_head - vt->hist_count + idx + VT_SCROLLBACK) % VT_SCROLLBACK;
+    return vt->history_line_ids[actual];
+}
+
 static VtCell rendered_cell(Vt* vt, int r, int c) {
     VtCell cell;
     VtCell* row = row_at(vt, r);
@@ -644,28 +669,28 @@ static VtCell rendered_cell(Vt* vt, int r, int c) {
     else cell = row[c];
     if (cell.cp == 0) cell.cp = ' ';
 
-    // The only non-VT feature: a registered <mark> overlays its row.
-    if (vt->view == 0) {
-        for (int i = 0; i < VT_MAX_MARKS; i++) {
-            VtMark* m = &vt->marks[i];
-            if (!m->active || m->row != r) continue;
-            if (m->separator) {
-                cell.cp = ' ';
-                cell.attr = VT_ATTR_DEF_FG;
-                memset(cell.fg, 0, 3);
-                cell.bg[0] = 255;
-                cell.bg[1] = 255;
-                cell.bg[2] = 255;
-                continue;
-            }
-            int idx = c - m->pos;
-            if (idx >= 0 && idx < m->len) {
-                cell.cp = (uint32_t)(unsigned char)m->text[idx];
-                cell.attr = VT_ATTR_BOLD | VT_ATTR_UNDER | VT_ATTR_DEF_FG | VT_ATTR_DEF_BG;
-            } else if (c >= m->pos && c < m->pos + m->len) {
-                cell.cp = ' ';
-                cell.attr = VT_ATTR_BOLD | VT_ATTR_UNDER | VT_ATTR_DEF_FG | VT_ATTR_DEF_BG;
-            }
+    // The only non-VT feature: a registered <mark> follows its line even
+    // when that line is currently shown from the scrollback.
+    int line_id = line_id_at(vt, r);
+    for (int i = 0; i < VT_MAX_MARKS; i++) {
+        VtMark* m = &vt->marks[i];
+        if (!m->active || m->line_id != line_id) continue;
+        if (m->separator) {
+            cell.cp = ' ';
+            cell.attr = VT_ATTR_DEF_FG;
+            memset(cell.fg, 0, 3);
+            cell.bg[0] = 255;
+            cell.bg[1] = 255;
+            cell.bg[2] = 255;
+            continue;
+        }
+        int idx = c - m->pos;
+        if (idx >= 0 && idx < m->len) {
+            cell.cp = (uint32_t)(unsigned char)m->text[idx];
+            cell.attr = VT_ATTR_BOLD | VT_ATTR_UNDER | VT_ATTR_DEF_FG | VT_ATTR_DEF_BG;
+        } else if (c >= m->pos && c < m->pos + m->len) {
+            cell.cp = ' ';
+            cell.attr = VT_ATTR_BOLD | VT_ATTR_UNDER | VT_ATTR_DEF_FG | VT_ATTR_DEF_BG;
         }
     }
     return cell;

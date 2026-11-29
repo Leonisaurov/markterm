@@ -31,10 +31,11 @@ typedef struct {
 } VtCell;
 
 typedef struct {
-    int row;
+    int row;      /* last screen row, informational */
+    int line_id;  /* stable line identity, survives scrolling */
     int pos;
-    int cps;     /* cells per second */
-    int accum;   /* tick accumulator, 40 ticks per second */
+    int cps;      /* cells per second */
+    int accum;    /* tick accumulator, 40 ticks per second */
     int len;
     char text[VT_MARK_TEXT];
     bool active;
@@ -45,6 +46,9 @@ typedef struct {
     VtCell cells[VT_MAX_ROWS][VT_MAX_COLS];
     VtCell alt[VT_MAX_ROWS][VT_MAX_COLS];
     VtCell history[VT_SCROLLBACK][VT_MAX_COLS];
+    int line_ids[VT_MAX_ROWS];
+    int history_line_ids[VT_SCROLLBACK];
+    int next_line_id;
     int rows, cols;
     int cx, cy;
     int top, bottom;

@@ -150,5 +150,43 @@ class MarkTermTest(unittest.TestCase):
             os.close(master)
 
 
+    def test_mark_reappears_when_scrolling_back(self):
+        master, slave = pty.openpty()
+        command = (
+            'printf "\\033]9901;HL\\007"; '
+            'for i in $(seq 1 30); do echo LINE$i; done; sleep 2'
+        )
+        proc = subprocess.Popen(
+            [str(BIN), "sh", "-c", command],
+            stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+        )
+        os.close(slave)
+
+        def drain(seconds):
+            out = bytearray()
+            end = time.monotonic() + seconds
+            while time.monotonic() < end:
+                ready, _, _ = select.select([master], [], [], 0.05)
+                if ready:
+                    try:
+                        out.extend(os.read(master, 65536))
+                    except OSError:
+                        break
+            return bytes(out)
+
+        try:
+            drain(0.5)
+            os.write(master, b"\x1b[5~")
+            drain(0.25)
+            os.write(master, b"\x1b[5~")
+            after = drain(0.3)
+            self.assertIn(b"HL", after)
+            self.assertIn(b"LINE", after)
+        finally:
+            proc.kill()
+            proc.wait()
+            os.close(master)
+
+
 if __name__ == "__main__":
     unittest.main()
