@@ -101,6 +101,7 @@ typedef struct {
     int state;
     bool csi_saw_dollar;
     char pending_final;
+    char dollar_pending;
     char params[128];
     size_t plen;
     char osc[VT_MARK_TEXT + 32];

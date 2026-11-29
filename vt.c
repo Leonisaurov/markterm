@@ -5,7 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { S_GROUND, S_ESC, S_CSI, S_CSI_PENDING, S_OSC, S_OSC_ESC, S_CHARSET };
+enum { S_GROUND, S_ESC, S_CSI, S_CSI_PENDING, S_CSI_DOLLAR,
+       S_OSC, S_OSC_ESC, S_CHARSET };
 enum { PAL_BLK, PAL_RED, PAL_GRN, PAL_YEL, PAL_BLU, PAL_MAG, PAL_CYN, PAL_WHT };
 
 static const uint8_t palette[16][3] = {
@@ -840,17 +841,33 @@ void vt_feed(Vt* vt, const char* data, size_t len) {
                 break;
             case S_CSI_PENDING:
                 if (ch == '$') {
-                    if (vt->plen < sizeof(vt->params) - 1) {
-                        vt->params[vt->plen++] = vt->pending_final;
-                    }
-                    vt->params[vt->plen++] = '$';
-                    vt->csi_saw_dollar = true;
-                    vt->state = S_CSI;
+                    // Wait for the next byte: '$' is a DECRQSS intermediate
+                    // only if followed by q/p; otherwise it is literal text.
+                    vt->dollar_pending = vt->pending_final;
+                    vt->state = S_CSI_DOLLAR;
                 } else {
                     vt->params[vt->plen] = '\0';
                     csi(vt, vt->params, vt->pending_final);
                     vt->state = S_GROUND;
                     vt->csi_saw_dollar = false;
+                    vt_feed(vt, (const char*)&ch, 1);
+                }
+                break;
+            case S_CSI_DOLLAR:
+                if (ch == 'q' || ch == 'p') {
+                    if (vt->plen < sizeof(vt->params) - 1) {
+                        vt->params[vt->plen++] = vt->dollar_pending;
+                    }
+                    vt->params[vt->plen++] = '$';
+                    vt->csi_saw_dollar = true;
+                    vt->state = S_CSI;
+                    vt_feed(vt, (const char*)&ch, 1);
+                } else {
+                    vt->params[vt->plen] = '\0';
+                    csi(vt, vt->params, vt->dollar_pending);
+                    vt->state = S_GROUND;
+                    vt->csi_saw_dollar = false;
+                    vt_feed(vt, "$", 1);
                     vt_feed(vt, (const char*)&ch, 1);
                 }
                 break;

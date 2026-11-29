@@ -514,6 +514,14 @@ static void test_decrqss_literal_and_split(void) {
     vt_feed(vt, "\x1b[r", 3);
     vt_feed(vt, "$q", 2);
     assert(strcmp(reply_buffer, "\x1b[0;2$y") == 0);
+
+    const char* variants[] = {"\x1b[r$x", "\x1b[m$x", "\x1b[q$x"};
+    for (unsigned int i = 0; i < 3; i++) {
+        vt = make_vt(4, 20);
+        vt_feed(vt, variants[i], strlen(variants[i]));
+        assert(vt_cell(vt, 0, 0) == '$');
+        assert(vt_cell(vt, 0, 1) == 'x');
+    }
     puts("DECRQSS literal/split OK");
 }
 
