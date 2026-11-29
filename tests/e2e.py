@@ -755,6 +755,15 @@ class MarkTermTest(unittest.TestCase):
             finish(master, proc)
 
 
+    def test_header_change_rebuilds_both_objects(self):
+        # Un main.o viejo (sizeof(Vt) antiguo) enlazado con un vt.o nuevo
+        # hace que vt_init() escriba fuera del BSS y reviente al arrancar.
+        os.utime(ROOT / "vt.h", None)
+        out = subprocess.run(["make", "-n"], cwd=ROOT, capture_output=True,
+                             text=True, check=True).stdout
+        self.assertIn("-c main.c -o main.o", out)
+        self.assertIn("-c vt.c -o vt.o", out)
+
     def test_dialog_is_a_floating_overlay(self):
         master, proc = self.spawn(["bash", "--norc", "-i"])
         try:
