@@ -188,5 +188,33 @@ class MarkTermTest(unittest.TestCase):
             os.close(master)
 
 
+    def test_small_stack_still_starts(self):
+        master, slave = pty.openpty()
+        proc = subprocess.Popen(
+            ["bash", "-c", "ulimit -s 1024; exec " + str(BIN) + " sh -c 'echo OK'"],
+            stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+        )
+        os.close(slave)
+        output = bytearray()
+        try:
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                ready, _, _ = select.select([master], [], [], 0.05)
+                if ready:
+                    try:
+                        output.extend(os.read(master, 65536))
+                    except OSError:
+                        break
+                if proc.poll() is not None:
+                    break
+            self.assertEqual(proc.wait(timeout=3), 0)
+            self.assertIn(b"OK", bytes(output))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
+
 if __name__ == "__main__":
     unittest.main()

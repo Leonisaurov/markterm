@@ -18,6 +18,10 @@
 static volatile sig_atomic_t resized = 1;
 static int active_master_fd = -1;
 
+/* Vt is ~5 MB (cells + alternate screen + scrollback + shadow). Keeping it
+   static avoids a stack overflow on systems with a 1 MB stack limit. */
+static Vt vt;
+
 static void handle_winch(int signum) {
     (void)signum;
     resized = 1;
@@ -132,7 +136,6 @@ int main(int argc, char** argv) {
         win.ws_col = 80;
     }
 
-    Vt vt;
     vt_init(&vt, win.ws_row, win.ws_col);
     vt.reply = vt_reply;
 
