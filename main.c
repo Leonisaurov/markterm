@@ -28,6 +28,7 @@ typedef struct {
     bool paste;
     char seq[32];
     size_t len;
+    int mouse_bytes; /* remaining bytes of an X10 mouse report */
 } Input;
 
 static void vt_reply(const char* data, size_t len, void* ctx) {
@@ -37,9 +38,20 @@ static void vt_reply(const char* data, size_t len, void* ctx) {
 
 static void process_input(Input* in, unsigned char c, Vt* vt,
                           char* forward, size_t* forward_len) {
+    if (in->mouse_bytes > 0) {
+        if (in->mouse_bytes == 3) {
+            unsigned char button = (unsigned char)(c - 32);
+            if (button == 64) vt_scroll(vt, 5);
+            else if (button == 65) vt_scroll(vt, -5);
+        }
+        in->mouse_bytes--;
+        return;
+    }
     if (in->in_esc) {
         if (in->len < sizeof(in->seq) - 1) in->seq[in->len++] = (char)c;
-        if (c >= 0x40 && c <= 0x7e) {
+        // '[' and ']' are introducers, not final bytes. Treating them as
+        // final broke every CSI/OSC sequence and forwarded them to the shell.
+        if (c >= 0x40 && c <= 0x7e && c != '[' && c != ']') {
             in->seq[in->len] = '\0';
             // PageUp/PageDown with any modifier: ESC[5~ / ESC[6~ /
             // ESC[5;2~ ... Otherwise the child shell treats them as history.
@@ -47,8 +59,13 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
                            in->seq[2] == '5' && c == '~';
             bool page_down = in->seq[0] == 27 && in->seq[1] == '[' &&
                              in->seq[2] == '6' && c == '~';
-            if (page_up) vt_scroll(vt, 5);
-            else if (page_down) vt_scroll(vt, -5);
+            bool wheel_up = c == 'M' && strncmp(in->seq, "\x1b[<64", 5) == 0;
+            bool wheel_down = c == 'M' && strncmp(in->seq, "\x1b[<65", 5) == 0;
+            bool x10_mouse = c == 'M' && strcmp(in->seq, "\x1b[M") == 0;
+
+            if (page_up || wheel_up) vt_scroll(vt, 5);
+            else if (page_down || wheel_down) vt_scroll(vt, -5);
+            else if (x10_mouse) in->mouse_bytes = 3;
             else {
                 if (strcmp(in->seq, "\x1b[200~") == 0) in->paste = true;
                 else if (strcmp(in->seq, "\x1b[201~") == 0) in->paste = false;

@@ -46,8 +46,9 @@ exactly as they were when markterm exits.
 A `<mark>` or `<hr>` is part of the current screen: `clear` (`CSI 2J`/`3J`), a
 full reset (`ESC c`), an erased line, a switch of alternate screen, or the line
 scrolling off the display all remove it. `Shift+PgUp`/`PgDn` scroll the
-scrollback (modifier variants such as `CSI 5;2~` are handled too) and are never
-forwarded to the shell as history commands.
+scrollback (modifier variants such as `CSI 5;2~` and mouse-wheel reports
+`CSI <64/65 … M` or X10 `ESC [ M` are handled too) and are never forwarded to
+the shell as history commands.
 
 For example:
 

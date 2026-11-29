@@ -76,37 +76,38 @@ class MarkTermTest(unittest.TestCase):
             os.close(master)
 
 
-    def test_pageup_with_modifier_is_not_forwarded(self):
+    def test_pageup_with_modifier_scrolls_and_is_not_forwarded(self):
         master, slave = pty.openpty()
         proc = subprocess.Popen(
             [str(BIN), "sh", "-c", "cat"],
             stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
         )
         os.close(slave)
-        output = bytearray()
-        try:
-            deadline = time.monotonic() + 1
-            while time.monotonic() < deadline:
+
+        def drain(seconds):
+            out = bytearray()
+            end = time.monotonic() + seconds
+            while time.monotonic() < end:
                 ready, _, _ = select.select([master], [], [], 0.05)
                 if ready:
                     try:
-                        output.extend(os.read(master, 65536))
+                        out.extend(os.read(master, 65536))
                     except OSError:
                         break
+            return bytes(out)
+
+        try:
+            drain(0.3)
             for i in range(30):
                 os.write(master, ("line%02d\n" % i).encode())
-            time.sleep(0.2)
-            os.write(master, b"\x1b[5;2~")
-            time.sleep(0.2)
-            deadline = time.monotonic() + 1
-            while time.monotonic() < deadline:
-                ready, _, _ = select.select([master], [], [], 0.05)
-                if ready:
-                    try:
-                        output.extend(os.read(master, 65536))
-                    except OSError:
-                        break
-            self.assertNotIn(b"\x1b[5;2~", bytes(output))
+            before = drain(0.4)
+            os.write(master, b"\x1b[5;2~")  # Shift+PageUp
+            after = drain(0.4)
+
+            # Not echoed by the child as ^[[5;2~ (which was the bug).
+            self.assertNotIn(b"^[[5;2~", before + after)
+            # A scrollback view change forces a screen redraw.
+            self.assertGreater(after.count(b"\x1b[2J"), before.count(b"\x1b[2J"))
         finally:
             proc.kill()
             proc.wait()
