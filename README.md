@@ -28,6 +28,7 @@ the screen model, the marquee element and the renderer.
 git submodule update --init --recursive
 make          # builds the backend first
 make test     # VT unit tests + PTY end-to-end smoke test
+make demo     # pinta todos los elementos con pausas y abre una shell dentro
 ./markterm    # wraps $SHELL (or ./markterm cmd args)
 ./markterm --demo            # muestra mark + separador sobre el prompt
 ./markterm --help

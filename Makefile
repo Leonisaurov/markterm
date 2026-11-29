@@ -29,8 +29,11 @@ tests/bench_vt: tests/bench_vt.c vt.o
 bench: tests/bench_vt
 	./tests/bench_vt
 
+demo: markterm
+	./markterm ./tests/demo_elements.sh
+
 clean:
 	$(MAKE) -C $(TI_DIR) clean
 	rm -f $(OBJS) markterm tests/test_vt tests/bench_vt
 
-.PHONY: test bench clean
+.PHONY: test bench demo clean

@@ -406,5 +406,23 @@ class MarkTermTest(unittest.TestCase):
                 os.close(master)
 
 
+    def test_demo_script_paints_all_elements(self):
+        master, proc = self.spawn([str(ROOT / "tests" / "demo_elements.sh")])
+        try:
+            output = self.drain(master, 5.5)
+            rows = reconstruct(output)
+            joined = "\n".join(rows)
+            for label in ("<mark>", "ENLACE markterm", "65%",
+                          "Pulsa aqui", "Detalles", "Escribe algo:"):
+                self.assertIn(label, joined)
+            self.assertIn(b"\x1b[48;2;255;255;255m", output)
+            self.assertIn(b"\x1b]8;;https://github.com/Leonisaurov/markterm", output)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
+
 if __name__ == "__main__":
     unittest.main()
