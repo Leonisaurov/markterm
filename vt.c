@@ -1860,8 +1860,7 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
     if (m->kind == EL_BUTTON) {
         if (!m->value) return false;
         char out[VT_MARK_TEXT + 64];
-        run_action(vt, m->body);
-        run_action(vt, m->action);
+        run_action(vt, m->action[0] ? m->action : m->body);
         snprintf(out, sizeof(out), "BOTON %d: %s", m->id,
                  m->body[0] ? m->body : "click");
         show_event(vt, m->line_id, out, (int)strlen(m->text) + 6);
@@ -1922,8 +1921,7 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
     }
     if (m->kind == EL_CHECKBOX) {
         m->value = m->value ? 0 : 1;
-        run_action(vt, m->body);
-        run_action(vt, m->action);
+        run_action(vt, m->action[0] ? m->action : m->body);
         char out[VT_MARK_TEXT + 32];
         snprintf(out, sizeof(out), "CHECK %d: %s", m->id,
                  m->value ? "on" : "off");
@@ -1940,8 +1938,7 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
             if (value > m->max) value = m->max;
             m->value = value;
         }
-        run_action(vt, m->body);
-        run_action(vt, m->action);
+        run_action(vt, m->action[0] ? m->action : m->body);
         char out[128];
         snprintf(out, sizeof(out), "SLIDER %d: %d", m->id, m->value);
         show_event(vt, m->line_id, out, width + 8);
@@ -2083,7 +2080,10 @@ void vt_edit_feed(Vt* vt, unsigned char c) {
     if (c == 27) { vt->edit_id = 0; mark_dirty_for_line(vt, m->line_id); return; }
     if (c == '\b' || c == 127) {
         size_t len = strlen(m->body);
-        if (len > 0) m->body[len - 1] = '\0';
+        while (len > 0 && ((unsigned char)m->body[len - 1] & 0xc0) == 0x80)
+            len--;  // retrocede al inicio del codepoint UTF-8
+        if (len > 0) len--;
+        m->body[len] = '\0';
     } else if (c >= 32 && strlen(m->body) + 1 < sizeof(m->body)) {
         size_t len = strlen(m->body);
         m->body[len] = (char)c;
@@ -2528,8 +2528,10 @@ static VtCell rendered_cell(Vt* vt, int r, int c, uint64_t mark_mask) {
 
         if (m->kind == EL_HR) {
             cell.cp = ' ';
-            cell.attr = VT_ATTR_DEF_FG;
-            memset(cell.fg, 0, 3);
+            // Fondo blanco explícito con texto negro explícito: sin DEF_FG
+            // la paleta del tema no puede dejar fg claro sobre bg claro.
+            cell.attr = VT_ATTR_BOLD;
+            cell.fg[0] = cell.fg[1] = cell.fg[2] = 0;
             cell.bg[0] = cell.bg[1] = cell.bg[2] = 255;
             continue;
         }

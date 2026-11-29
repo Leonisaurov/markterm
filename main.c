@@ -40,6 +40,7 @@ typedef struct {
     bool mouse_forward;
     bool modal_esc;
     bool modal_csi;
+    bool edit_esc;   /* ESC iniciado mientras el EditText tiene el foco */
     int mouse_col, mouse_row, mouse_button;
 } Input;
 
@@ -103,10 +104,6 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
         }
         return;
     }
-    if (vt_edit_active(vt)) {
-        vt_edit_feed(vt, c);
-        return;
-    }
     if (vt_modal_active(vt)) {
         if (in->modal_esc) {
             if (in->len < sizeof(in->seq) - 1) in->seq[in->len++] = (char)c;
@@ -164,6 +161,18 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
         // final broke every CSI/OSC sequence and forwarded them to the shell.
         if (c >= 0x40 && c <= 0x7e && c != '[' && c != ']') {
             in->seq[in->len] = '\0';
+            if (in->edit_esc) {
+                bool csi = in->seq[0] == 27 &&
+                           (in->seq[1] == '[' || in->seq[1] == ']' ||
+                            in->seq[1] == 'O');
+                in->edit_esc = false;
+                in->in_esc = false;
+                in->len = 0;
+                if (csi) return;  // secuencia VT: no cancela el EditText
+                vt_edit_feed(vt, 27);  // ESC suelto: cancela y reprocess
+                process_input(in, c, vt, forward, forward_len);
+                return;
+            }
             if (strcmp(in->seq, "\x1b[24~") == 0) {  // F12
                 toggle_mouse_capture();
                 in->in_esc = false;
@@ -228,8 +237,13 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
     }
     if (c == 27) {
         in->in_esc = true;
+        in->edit_esc = vt_edit_active(vt);
         in->len = 0;
         if (in->len < sizeof(in->seq) - 1) in->seq[in->len++] = (char)c;
+        return;
+    }
+    if (vt_edit_active(vt)) {
+        vt_edit_feed(vt, c);
         return;
     }
     vt_snap_to_bottom(vt);

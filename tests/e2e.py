@@ -726,8 +726,9 @@ class MarkTermTest(unittest.TestCase):
         def session():
             master, proc = self.spawn(["bash", "--norc", "-i"])
             out = bytearray()
+            os.write(master, b"echo MARKTERM_READY\n")
             deadline = time.monotonic() + 5
-            while not any("bash-" in row for row in reconstruct(bytes(out))) and \
+            while "MARKTERM_READY" not in "\n".join(reconstruct(bytes(out))) and \
                     time.monotonic() < deadline:
                 out.extend(self.drain(master, 0.2))
 
@@ -911,6 +912,31 @@ class MarkTermTest(unittest.TestCase):
             self.assertTrue(any("╭" in row for row in after))
         finally:
             finish(master, proc)
+
+    def test_edittext_focus_and_escape_sequences(self):
+        master, proc = self.spawn([], events=False)
+        out = bytearray()
+        try:
+            self.drain(master, 0.8)
+            os.write(master, b"python3 scripts/markterm-edit.py 1 Nombre\n")
+            out.extend(self.drain(master, 0.8))
+            # El campo está en la fila 2 (tras la línea del comando).
+            os.write(master, b"\x1b[<0;1;2M")
+            out.extend(self.drain(master, 0.3))
+            os.write(master, b"abc")
+            out.extend(self.drain(master, 0.3))
+            # Un release de ratón no debe filtrarse al shell ni cancelar el foco.
+            os.write(master, b"\x1b[<0;1;2m")
+            out.extend(self.drain(master, 0.3))
+            os.write(master, b"echo LEAKPROBE\r")
+            out.extend(self.drain(master, 0.5))
+            screen = "\n".join(reconstruct(bytes(out)))
+            self.assertNotIn("[<0", screen)
+            self.assertIn("LEAKPROBE", screen)
+        finally:
+            if proc.poll() is None:
+                proc.kill(); proc.wait()
+            os.close(master)
 
     def test_studio_app_theme_arrows_and_edit(self):
         master, proc = self.spawn([], events=False, rows=40, cols=100)

@@ -792,6 +792,34 @@ static void test_details_in_scrollback(void) {
     puts("details in scrollback OK");
 }
 
+static void test_edit_utf8_and_action_once(void) {
+    Vt* vt = make_vt(8, 60);
+    vt_feed(vt, "\x1b]9931;8;C;;x\x07", strlen("\x1b]9931;8;C;;x\x07"));
+    assert(vt_element_click(vt, 0, 1, 0));
+    vt_edit_feed(vt, 'a');
+    vt_edit_feed(vt, 0xc3);
+    vt_edit_feed(vt, 0xa9);  // é
+    assert(strcmp(vt->marks[0].body, "a\xc3\xa9") == 0);
+    vt_edit_feed(vt, '\b');
+    assert(strcmp(vt->marks[0].body, "a") == 0);
+    char* frame = vt_render(vt);
+    assert(strstr(frame, "a") != NULL);
+    assert(strstr(frame, "\xc3\x9f") == NULL);  // sin ß fantasma
+    free(frame);
+
+    // body y action no deben ejecutarse dos veces.
+    vt = make_vt(8, 60);
+    vt_feed(vt, "\x1b]9928;5;M;0;100\x07",
+            strlen("\x1b]9928;5;M;0;100\x07"));
+    vt_feed(vt, "\x1b]9915;1;X;meteradd|5|10;0\x07",
+            strlen("\x1b]9915;1;X;meteradd|5|10;0\x07"));
+    vt_feed(vt, "\x1b]9929;1;meteradd|5|10\x07",
+            strlen("\x1b]9929;1;meteradd|5|10\x07"));
+    assert(vt_element_click(vt, 0, 1, 0));
+    assert(vt->marks[0].value == 10);
+    puts("edit UTF-8 and action once OK");
+}
+
 static void test_edittext_and_theme(void) {
     Vt* vt = make_vt(8, 60);
     vt_feed(vt, "\x1b]9931;8;Nombre;;toast|Guardado|40\x07",
@@ -809,6 +837,12 @@ static void test_edittext_and_theme(void) {
     vt_feed(vt, "\x1b]9930;1\x07", strlen("\x1b]9930;1\x07"));
     char* frame = vt_render(vt);
     assert(strstr(frame, "\x1b[38;2;30;30;35m") != NULL);
+    free(frame);
+    vt_feed(vt, "\x1b]9903\x07", strlen("\x1b]9903\x07"));
+    vt->force_redraw = true;
+    frame = vt_render(vt);
+    // HR con tema: fg negro explícito sobre bg blanco, sin DEF_FG.
+    assert(strstr(frame, "\x1b[38;2;0;0;0m") != NULL);
     free(frame);
     vt_feed(vt, "\x1b]9930;0\x07", strlen("\x1b]9930;0\x07"));
     vt->force_redraw = true;
@@ -1031,6 +1065,7 @@ int main(void) {
     test_events_off_by_default();
     test_modal_action_keeps_cursor_row();
     test_edittext_and_theme();
+    test_edit_utf8_and_action_once();
     test_radio_and_meter_edges();
     test_auto_ids_are_unique();
     test_details_at_bottom();
