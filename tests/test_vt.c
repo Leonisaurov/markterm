@@ -713,6 +713,30 @@ static void test_action_chains(void) {
     puts("action chains OK");
 }
 
+static void test_floating_modal_cleanup(void) {
+    Vt* vt = make_vt(5, 40);
+    // Col 10 cae dentro de la caja (left=5, w=30); col 0 queda en el telón.
+    vt_feed(vt, "\n\n          e\xcc\x81", strlen("\n\n          e\xcc\x81"));
+    char* before = vt_render(vt);
+    assert(strstr(before, "\xcc\x81") != NULL);
+    free(before);
+
+    const char* open = "\x1b]9912;7;Pregunta?\x07";
+    vt_feed(vt, open, strlen(open));
+    char* frame = vt_render(vt);
+    assert(strstr(frame, "\xe2\x95\xad") != NULL);   // ╭ de la caja
+    assert(strstr(frame, "\xcc\x81") == NULL);       // combining no se filtra
+    free(frame);
+
+    vt_modal_feed(vt, '\r');
+    frame = vt_render(vt);
+    assert(strstr(frame, "\xe2\x95\xad") == NULL);   // sin residuo
+    assert(strstr(frame, "\xe2\x95\xb0") == NULL);   // ╰
+    assert(strstr(frame, "Pregunta?") != NULL);      // elemento inline sigue vivo
+    free(frame);
+    puts("floating modal cleanup OK");
+}
+
 int main(void) {
     test_plain_text();
     test_sgr_colors_and_attributes();
@@ -747,6 +771,7 @@ int main(void) {
     test_event_rendering();
     test_event_after_scroll();
     test_action_chains();
+    test_floating_modal_cleanup();
     puts("markterm vt OK");
     return 0;
 }

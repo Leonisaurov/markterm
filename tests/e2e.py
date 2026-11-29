@@ -689,60 +689,70 @@ class MarkTermTest(unittest.TestCase):
 
 
     def test_combined_demo_scripts(self):
-        master, proc = self.spawn(["bash", "--norc", "-i"])
-        all_out = bytearray()
-        try:
+        def session():
+            master, proc = self.spawn(["bash", "--norc", "-i"])
+            out = bytearray()
             self.drain(master, 0.8)
 
-            def run(command, wait=0.6):
+            def run(command, wait=0.8):
                 os.write(master, (command + "\n").encode())
-                all_out.extend(self.drain(master, wait))
+                out.extend(self.drain(master, wait))
 
             def click(needle):
                 deadline = time.monotonic() + 3
                 while True:
-                    rows = reconstruct(bytes(all_out))
+                    rows = reconstruct(bytes(out))
                     if any(needle in row for row in rows):
                         break
                     if time.monotonic() > deadline:
                         self.fail("no apareció %r" % needle)
-                    all_out.extend(self.drain(master, 0.2))
+                    out.extend(self.drain(master, 0.2))
                 r = next(i for i, row in enumerate(rows) if needle in row)
                 os.write(master, b"\x1b[<0;1;%dM" % (r + 1))
-                all_out.extend(self.drain(master, 0.4))
+                out.extend(self.drain(master, 0.4))
 
-            # Pantalla limpia entre muestras para que no se desplacen fuera.
-            run("clear", 0.2)
-            # Un botón abre un diálogo y markterm captura la respuesta.
-            run("python3 scripts/markterm-demo-cascade.py")
-            click("[ Abrir dialogo ]")
-            self.assertIn("Continuar?", "\n".join(reconstruct(bytes(all_out))))
-            os.write(master, b"SI\r")
-            all_out.extend(self.drain(master, 0.4))
-            self.assertIn("DIALOGO valor: SI",
-                          "\n".join(reconstruct(bytes(all_out))))
+            return master, proc, out, run, click
 
-            # Un botón crea dos elementos encadenados.
-            run("clear", 0.2)
-            run("python3 scripts/markterm-demo-chain.py")
-            click("[ Mostrar ]")
-            chained = "\n".join(reconstruct(bytes(all_out)))
-            self.assertIn("> Detalles", chained)
-            self.assertIn("Nuevo mark", chained)
-
-            # Barra con más y menos; acciones sobre la barra existente.
-            run("clear", 0.2)
-            run("python3 scripts/markterm-demo-toolbar.py")
-            click("[ + ]")
-            click("[ - ]")
-            bars = [row for row in reconstruct(bytes(all_out))
-                    if row.startswith("[##") or row.startswith("[--")]
-            self.assertTrue(any("30%" in row for row in bars))
-        finally:
+        def finish(master, proc):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
             os.close(master)
+
+        # Un botón abre un diálogo y markterm captura la respuesta.
+        master, proc, out, run, click = session()
+        try:
+            run("python3 scripts/markterm-demo-cascade.py")
+            click("[ Abrir dialogo ]")
+            self.assertIn("Continuar?", "\n".join(reconstruct(bytes(out))))
+            os.write(master, b"SI\r")
+            out.extend(self.drain(master, 0.4))
+            self.assertIn("DIALOGO valor: SI", "\n".join(reconstruct(bytes(out))))
+        finally:
+            finish(master, proc)
+
+        # Un botón crea dos elementos encadenados.
+        master, proc, out, run, click = session()
+        try:
+            run("python3 scripts/markterm-demo-chain.py")
+            click("[ Mostrar ]")
+            chained = "\n".join(reconstruct(bytes(out)))
+            self.assertIn("> Detalles", chained)
+            self.assertIn("Nuevo mark", chained)
+        finally:
+            finish(master, proc)
+
+        # Barra con más y menos; acciones sobre la barra existente.
+        master, proc, out, run, click = session()
+        try:
+            run("python3 scripts/markterm-demo-toolbar.py")
+            click("[ + ]")
+            click("[ - ]")
+            bars = [row for row in reconstruct(bytes(out))
+                    if row.startswith("[##") or row.startswith("[--")]
+            self.assertTrue(any("30%" in row for row in bars))
+        finally:
+            finish(master, proc)
 
 
     def test_dialog_is_a_floating_overlay(self):
@@ -779,6 +789,7 @@ class MarkTermTest(unittest.TestCase):
             self.assertFalse(any("╭" in row for row in after))
             self.assertIn("DIALOGO valor: OK", "\n".join(after))
             self.assertIn("[ Abrir dialogo ]", "\n".join(after))
+            self.assertIn("Continuar? OK", "\n".join(after))  # elemento inline
         finally:
             if proc.poll() is None:
                 proc.kill()
