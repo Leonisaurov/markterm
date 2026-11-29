@@ -306,6 +306,15 @@ int main(int argc, char** argv) {
         if (cps >= 1 && cps <= 60) vt.default_cps = cps;
     }
 
+    // Element events are off by default so clicks and dialog answers do not
+    // print anything on the terminal. Opt in with MARKTERM_EVENTS=1.
+    const char* events_env = getenv("MARKTERM_EVENTS");
+    if (events_env != NULL &&
+        (strcmp(events_env, "1") == 0 || strcmp(events_env, "true") == 0 ||
+         strcmp(events_env, "yes") == 0)) {
+        vt.events_enabled = true;
+    }
+
     if (demo) {
         // Push the shell prompt below the two demo rows.
         ti_write_all(pty.master, "\n\n", 2);

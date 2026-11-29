@@ -19,6 +19,7 @@ static void capture_reply(const char* data, size_t len, void* ctx) {
 static Vt* make_vt(int rows, int cols) {
     static Vt vt; /* several MB: must not live on the stack */
     vt_init(&vt, rows, cols);
+    vt.events_enabled = true; /* los tests de eventos usan la vía opt-in */
     reply_buffer[0] = '\0';
     vt.reply = capture_reply;
     return &vt;
@@ -679,6 +680,22 @@ static void test_event_after_scroll(void) {
     puts("event after scroll OK");
 }
 
+static void test_events_off_by_default(void) {
+    Vt* vt = make_vt(6, 60);
+    vt->events_enabled = false;
+    vt_feed(vt, "\x1b]9908;7;corto;C\x07",
+            strlen("\x1b]9908;7;corto;C\x07"));
+    char* frame = vt_render(vt);
+    assert(strstr(frame, "corto") != NULL);  // el elemento sigue dibujado
+    free(frame);
+    assert(vt_element_click(vt, 0, 0, 0));
+    vt->force_redraw = true;
+    frame = vt_render(vt);
+    assert(strstr(frame, "BOTON") == NULL);  // sin log del evento
+    free(frame);
+    puts("events off by default OK");
+}
+
 static void test_action_chains(void) {
     Vt* vt = make_vt(8, 60);
     vt_feed(vt, "\x1b]9908;1;B;mark|A\\+B\x07",
@@ -770,6 +787,7 @@ int main(void) {
     test_elements();
     test_event_rendering();
     test_event_after_scroll();
+    test_events_off_by_default();
     test_action_chains();
     test_floating_modal_cleanup();
     puts("markterm vt OK");

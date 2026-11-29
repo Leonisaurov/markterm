@@ -51,11 +51,17 @@ def reconstruct(data):
 
 
 class MarkTermTest(unittest.TestCase):
-    def spawn(self, args):
+    def spawn(self, args, events=True):
         master, slave = pty.openpty()
+        env = os.environ.copy()
+        if events:
+            env["MARKTERM_EVENTS"] = "1"
+        else:
+            env.pop("MARKTERM_EVENTS", None)
         proc = subprocess.Popen(
             [str(BIN)] + args,
             stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+            env=env,
         )
         os.close(slave)
         return master, proc
@@ -754,6 +760,33 @@ class MarkTermTest(unittest.TestCase):
         finally:
             finish(master, proc)
 
+
+    def test_events_are_silent_by_default(self):
+        master, proc = self.spawn(["bash", "--norc", "-i"], events=False)
+        out = bytearray()
+        try:
+            self.drain(master, 0.8)
+            os.write(master, b"python3 scripts/markterm-demo-progress-button.py\n")
+            out.extend(self.drain(master, 1.0))
+            rows = reconstruct(bytes(out))
+            r = next(i for i, row in enumerate(rows) if "[ Subir ]" in row)
+            os.write(master, b"\x1b[<0;1;%dM" % (r + 1))
+            out.extend(self.drain(master, 0.6))
+            screen = reconstruct(bytes(out))
+            self.assertFalse(any("BOTON" in row for row in screen))
+            self.assertTrue(any("10%" in row for row in screen))  # acción interna
+
+            os.write(master, b"python3 scripts/markterm-dialog.py 6 'Pregunta?'\n")
+            out.extend(self.drain(master, 0.8))
+            os.write(master, b"OK\r")
+            out.extend(self.drain(master, 0.6))
+            self.assertFalse(any("DIALOGO" in row
+                                 for row in reconstruct(bytes(out))))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
 
     def test_header_change_rebuilds_both_objects(self):
         # Un main.o viejo (sizeof(Vt) antiguo) enlazado con un vt.o nuevo

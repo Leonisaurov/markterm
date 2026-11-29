@@ -67,8 +67,11 @@ $ python3 scripts/markterm-dialog.py 6 "¿Continuar?"
 
 Cada script solo **registra** el elemento y termina; el elemento queda vivo en
 markterm como un componente HTML, en su propia línea, con el prompt funcionando
-debajo. markterm gestiona los clics y muestra los eventos alineados a la
-derecha de esa línea (`BOTON 9: ...`, `URL: ...`, `DIALOGO valor: ...`).
+debajo. markterm gestiona los clics y las respuestas de diálogo **sin imprimir
+nada**: no aparece ningún `BOTON ...`, `URL: ...` ni `DIALOGO valor: ...` en la
+terminal. Las acciones internas (subir una barra, crear elementos, cerrar
+modales) siguen ejecutándose. Si quieres ver esos eventos para depurar, arranca
+con `MARKTERM_EVENTS=1 ./markterm`.
 
 `<input>` y `<dialog>` se dibujan como una **ventana flotante centrada**: borde
 redondeado, título, prompt y campo de entrada resaltado, con el resto de la

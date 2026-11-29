@@ -131,6 +131,7 @@ void vt_init(Vt* vt, int rows, int cols) {
     vt->cursor_visible_last = true; /* host terminal starts with cursor shown */
     vt->cursor_shown_x = -1;
     vt->cursor_shown_y = -1;
+    vt->events_enabled = false;
     for (int r = 0; r < VT_MAX_ROWS; r++) {
         for (int c = 0; c < VT_MAX_COLS; c++) clear_cell(&vt->cells[r][c]);
     }
@@ -1125,8 +1126,10 @@ bool vt_take_clipboard(Vt* vt, char* out, size_t cap) {
 }
 
 // Events are written on the element's own line, never on the shell prompt.
+// Silenced by default: interactions must not spam the terminal.
 static void show_event(Vt* vt, int line_id, const char* text, int start_col) {
     (void)start_col;
+    if (!vt->events_enabled) return;
     int row = -1;
     for (int r = 0; r < vt->rows; r++) {
         if (line_id_at(vt, r) == line_id) { row = r; break; }

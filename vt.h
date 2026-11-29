@@ -119,6 +119,9 @@ typedef struct {
     uint32_t modal_cps[6][VT_MAX_COLS];
     uint16_t modal_attrs[6][VT_MAX_COLS];
 
+    /* Element events are rendered only when explicitly enabled. */
+    bool events_enabled;
+
     /* Host-side hyperlink announcement (OSC 8) */
     char link_host[VT_MARK_TEXT];
     bool link_host_dirty;
