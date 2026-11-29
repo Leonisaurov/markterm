@@ -608,12 +608,23 @@ void vt_tick(Vt* vt) {
     }
 }
 
+// With view=N the terminal shows the last N scrollback lines at the top and
+// the live screen shifted down by N rows below them, like a real terminal.
+static int history_index(Vt* vt, int r) {
+    int idx = vt->hist_count - vt->view + r;
+    if (idx < 0 || idx >= vt->hist_count) return -1;
+    return (vt->hist_head - vt->hist_count + idx + VT_SCROLLBACK) % VT_SCROLLBACK;
+}
+
 static VtCell* row_at(Vt* vt, int r) {
     if (vt->view == 0) return vt->in_alt ? vt->alt[r] : vt->cells[r];
-    int idx = vt->hist_count - vt->view + r;
-    if (idx < 0 || idx >= vt->hist_count) return NULL;
-    int actual = (vt->hist_head - vt->hist_count + idx + VT_SCROLLBACK) % VT_SCROLLBACK;
-    return vt->history[actual];
+    if (r < vt->view) {
+        int actual = history_index(vt, r);
+        return actual >= 0 ? vt->history[actual] : NULL;
+    }
+    int screen_row = r - vt->view;
+    if (screen_row < 0 || screen_row >= vt->rows) return NULL;
+    return vt->in_alt ? vt->alt[screen_row] : vt->cells[screen_row];
 }
 
 void vt_scroll(Vt* vt, int delta) {
@@ -656,10 +667,12 @@ static void emit_sgr(char** buf, size_t* len, size_t* cap, uint16_t attr,
 
 static int line_id_at(Vt* vt, int r) {
     if (vt->view == 0) return vt->line_ids[r];
-    int idx = vt->hist_count - vt->view + r;
-    if (idx < 0 || idx >= vt->hist_count) return -1;
-    int actual = (vt->hist_head - vt->hist_count + idx + VT_SCROLLBACK) % VT_SCROLLBACK;
-    return vt->history_line_ids[actual];
+    if (r < vt->view) {
+        int actual = history_index(vt, r);
+        return actual >= 0 ? vt->history_line_ids[actual] : -1;
+    }
+    int screen_row = r - vt->view;
+    return screen_row >= 0 && screen_row < vt->rows ? vt->line_ids[screen_row] : -1;
 }
 
 static VtCell rendered_cell(Vt* vt, int r, int c) {

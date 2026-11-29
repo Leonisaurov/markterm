@@ -9,7 +9,9 @@ preserved; everything else is standard.
 Supported VT behaviour includes UTF-8 (including wide characters), 8/16-colour
 and 24-bit SGR attributes, cursor movement/save/restore, insert/delete of lines
 and characters, scroll regions, alternate screen, tab stops, bracketed paste,
-DSR/DA replies to the child, and 500 lines of scrollback. The screen state is
+DSR/DA replies to the child, and 500 lines of scrollback. While scrolled back,
+the top rows come from history and the live screen is shown below them, so the
+whole grid stays filled like a real terminal. The screen state is
 allocated statically (~5 MB), so markterm also works under a 1 MB stack limit.
 
 Rendering is differential: only changed cells are written (coalesced into runs),

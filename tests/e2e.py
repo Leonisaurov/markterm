@@ -216,5 +216,38 @@ class MarkTermTest(unittest.TestCase):
             os.close(master)
 
 
+    def test_scroll_fills_entire_screen(self):
+        master, slave = pty.openpty()
+        proc = subprocess.Popen(
+            [str(BIN), "sh", "-c",
+             "for i in $(seq 1 100); do echo LINE$i; done; sleep 2"],
+            stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+        )
+        os.close(slave)
+
+        def drain(seconds):
+            out = bytearray()
+            end = time.monotonic() + seconds
+            while time.monotonic() < end:
+                ready, _, _ = select.select([master], [], [], 0.05)
+                if ready:
+                    try:
+                        out.extend(os.read(master, 65536))
+                    except OSError:
+                        break
+            return bytes(out)
+
+        try:
+            drain(0.8)
+            os.write(master, b"\x1b[5~")
+            after = drain(0.3)
+            visible = set(re.findall(rb"LINE\d+", after))
+            self.assertGreaterEqual(len(visible), 20)
+        finally:
+            proc.kill()
+            proc.wait()
+            os.close(master)
+
+
 if __name__ == "__main__":
     unittest.main()
