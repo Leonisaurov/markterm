@@ -805,8 +805,8 @@ static void test_auto_ids_are_unique(void) {
     }
     assert(a >= 0 && b >= 0);
     assert(vt->marks[a].id != vt->marks[b].id);
-    vt_feed(vt, "\x1b]9907;100000;90\x07",
-            strlen("\x1b]9907;100000;90\x07"));
+    vt_feed(vt, "\x1b]9922;100000;90\x07",
+            strlen("\x1b]9922;100000;90\x07"));
     assert(vt->marks[a].value == 90);
     assert(vt->marks[b].value == 80);
     free(vt_render(vt));

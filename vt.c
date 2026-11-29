@@ -970,18 +970,28 @@ static void finish_osc(Vt* vt) {
                 if (len > 0) vt->link_host_dirty = true;
             }
         }
-    } else if (strncmp(vt->osc, "9907;", 5) == 0) {
+    } else if (strncmp(vt->osc, "9907;", 5) == 0 ||
+               strncmp(vt->osc, "9922;", 5) == 0) {
         char* f[4];
         int n = osc_fields(vt->osc + 5, f, 4);
         int id = n > 1 ? atoi(f[0]) : 0;
-        VtMark* m = find_element(vt, id);
-        if (m == NULL || m->kind != EL_PROGRESS) {
-            m = alloc_element(vt, EL_PROGRESS, id);
+        bool update = vt->osc[3] == '2';  // 9922: actualizar por id
+        VtMark* m = update ? find_element(vt, id) : NULL;
+        if (m != NULL && m->kind != EL_PROGRESS) m = NULL;
+        if (m == NULL) {
+            // Crear: si el id ya está en uso, usar uno libre para que
+            // aparezcan dos barras aunque el script repita el id.
+            int new_id = find_element(vt, id) != NULL ? next_free_id(vt) : id;
+            m = alloc_element(vt, EL_PROGRESS, new_id);
         } else {
             mark_dirty_for_line(vt, m->line_id);
         }
         if (m != NULL && n > 1) {
             m->value = atoi(f[1]);
+            if (m->value < 0) m->value = 0;
+            if (m->value > 100) m->value = 100;
+            vt->last_progress_id = m->id;
+            mark_dirty_for_line(vt, m->line_id);
             vt->dirty = true;
         }
     } else if (strncmp(vt->osc, "9921;", 5) == 0) {
@@ -1493,11 +1503,24 @@ static void run_single_action(Vt* vt, char* action) {
     char* f[5];
     int n = split_fields(action, '|', f, 5);
     if (strcmp(f[0], "progress") == 0 && n > 2) {
-        // id 0 = la barra creada más recientemente (permite múltiples
-        // toolbars independientes sin conocer el id asignado).
+        // id 0 = la barra más cercana encima del botón que ejecuta la acción.
+        // Así cada toolbar mueve su propia barra sin conocer el id asignado.
         int id = atoi(f[1]);
-        if (id == 0) id = vt->last_progress_id;
-        VtMark* bar = find_element(vt, id);
+        VtMark* bar = NULL;
+        if (id == 0) {
+            int best = INT_MIN;
+            for (int i = 0; i < VT_MAX_MARKS; i++) {
+                VtMark* p = &vt->marks[i];
+                if (!p->active || p->kind != EL_PROGRESS) continue;
+                if (p->row <= vt->action_row && p->row > best) {
+                    best = p->row;
+                    bar = p;
+                }
+            }
+            if (bar == NULL) bar = find_element(vt, vt->last_progress_id);
+        } else {
+            bar = find_element(vt, id);
+        }
         if (bar != NULL && bar->kind == EL_PROGRESS) {
             int value = bar->value + atoi(f[2]);
             if (value < 0) value = 0;

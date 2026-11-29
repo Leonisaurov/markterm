@@ -895,6 +895,29 @@ class MarkTermTest(unittest.TestCase):
         finally:
             finish(master, proc)
 
+    def test_repeated_progress_id_creates_two_bars(self):
+        master, proc = self.spawn([], events=False)
+        out = bytearray()
+        try:
+            self.drain(master, 0.8)
+            for cmd in (b"python3 scripts/markterm-progress.py 1 30\n",
+                        b"python3 scripts/markterm-progress.py 1 70\n"):
+                os.write(master, cmd)
+                out.extend(self.drain(master, 0.7))
+            bars = [row.strip() for row in reconstruct(bytes(out)) if "%" in row]
+            self.assertEqual(len(bars), 2)
+            self.assertIn("30%", bars[0])
+            self.assertIn("70%", bars[1])
+            os.write(master, b"python3 scripts/markterm-progress-set.py 1 90\n")
+            out.extend(self.drain(master, 0.7))
+            bars = [row.strip() for row in reconstruct(bytes(out)) if "%" in row]
+            self.assertIn("90%", bars[0])
+            self.assertIn("70%", bars[1])
+        finally:
+            if proc.poll() is None:
+                proc.kill(); proc.wait()
+            os.close(master)
+
     def test_two_toolbars_have_independent_bars_and_mouse_toggle(self):
         master, proc = self.spawn([], events=False)
         out = bytearray()
@@ -908,10 +931,18 @@ class MarkTermTest(unittest.TestCase):
 
             pluses = [i for i, row in enumerate(reconstruct(bytes(out)))
                       if "[ + ]" in row]
-            os.write(master, b"\x1b[<0;1;%dM" % (pluses[-1] + 1))
+            self.assertEqual(len(pluses), 2)
+            # El [ + ] superior mueve solo la barra superior.
+            os.write(master, b"\x1b[<0;1;%dM" % (pluses[0] + 1))
             out.extend(self.drain(master, 0.5))
             bars = [row.strip() for row in reconstruct(bytes(out)) if "%" in row]
-            self.assertIn("30%", bars[0])
+            self.assertIn("40%", bars[0])
+            self.assertIn("30%", bars[1])
+            # El [ + ] inferior mueve solo la barra inferior.
+            os.write(master, b"\x1b[<0;1;%dM" % (pluses[1] + 1))
+            out.extend(self.drain(master, 0.5))
+            bars = [row.strip() for row in reconstruct(bytes(out)) if "%" in row]
+            self.assertIn("40%", bars[0])
             self.assertIn("40%", bars[1])
 
             os.write(master, b"\x1b[24~")  # F12
