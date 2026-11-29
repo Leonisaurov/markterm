@@ -66,6 +66,7 @@ static void append_cp(char** buf, size_t* len, size_t* cap, uint32_t cp) {
 }
 
 static int line_id_at(Vt* vt, int r);
+static int decode_utf8(const char* text, uint32_t* out, int max);
 static void dirty_modal_rows(Vt* vt);
 static bool in_modal(Vt* vt, int r, int c);
 static bool in_toast(Vt* vt, int r, int c);
@@ -135,6 +136,7 @@ void vt_init(Vt* vt, int rows, int cols) {
     vt->cursor_shown_x = -1;
     vt->cursor_shown_y = -1;
     vt->events_enabled = false;
+    vt->next_auto_id = VT_MAX_MARKS + 1;
     for (int r = 0; r < VT_MAX_ROWS; r++) {
         for (int c = 0; c < VT_MAX_COLS; c++) clear_cell(&vt->cells[r][c]);
     }
@@ -171,6 +173,73 @@ static void erase(Vt* vt, int r1, int r2, int c1, int c2) {
         mark_dirty(vt, r);
         VtCell* row = vt->in_alt ? vt->alt[r] : vt->cells[r];
         for (int c = c1; c <= c2; c++) clear_cell(&row[c]);
+    }
+}
+
+// Inserta filas en blanco justo debajo de `at`, desplazando el contenido
+// posterior hacia abajo (como un <details> que se despliega en HTML).
+static void insert_blank_lines(Vt* vt, int at, int count) {
+    if (at < 0 || at >= vt->rows || count <= 0) return;
+    if (at + count >= vt->rows) count = vt->rows - 1 - at;
+    if (count <= 0) return;
+    VtCell (*screen)[VT_MAX_COLS] = vt->in_alt ? vt->alt : vt->cells;
+    for (int r = vt->rows - 1; r >= at + 1 + count; r--) {
+        memcpy(screen[r], screen[r - count], (size_t)vt->cols * sizeof(VtCell));
+        vt->line_ids[r] = vt->line_ids[r - count];
+        vt->event_start[r] = vt->event_start[r - count];
+        vt->event_line[r] = vt->event_line[r - count];
+    }
+    for (int r = at + 1; r <= at + count; r++) {
+        for (int c = 0; c < vt->cols; c++) clear_cell(&screen[r][c]);
+        vt->line_ids[r] = vt->next_line_id++;
+        vt->event_start[r] = -1;
+        vt->event_line[r] = -1;
+    }
+    if (vt->cy > at) vt->cy += count;
+    if (vt->cy >= vt->rows) vt->cy = vt->rows - 1;
+    for (int i = 0; i < VT_MAX_MARKS; i++) {
+        VtMark* m = &vt->marks[i];
+        if (m->active && m->row > at) m->row += count;
+    }
+    for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
+    vt->dirty = true;
+}
+
+static void delete_lines(Vt* vt, int at, int count) {
+    if (at < 0 || at >= vt->rows || count <= 0) return;
+    if (at + count >= vt->rows) count = vt->rows - 1 - at;
+    if (count <= 0) return;
+    VtCell (*screen)[VT_MAX_COLS] = vt->in_alt ? vt->alt : vt->cells;
+    for (int r = at + 1; r + count < vt->rows; r++) {
+        memcpy(screen[r], screen[r + count], (size_t)vt->cols * sizeof(VtCell));
+        vt->line_ids[r] = vt->line_ids[r + count];
+        vt->event_start[r] = vt->event_start[r + count];
+        vt->event_line[r] = vt->event_line[r + count];
+    }
+    for (int r = vt->rows - count; r < vt->rows; r++) {
+        for (int c = 0; c < vt->cols; c++) clear_cell(&screen[r][c]);
+        vt->line_ids[r] = vt->next_line_id++;
+        vt->event_start[r] = -1;
+        vt->event_line[r] = -1;
+    }
+    if (vt->cy > at + count) vt->cy -= count;
+    for (int i = 0; i < VT_MAX_MARKS; i++) {
+        VtMark* m = &vt->marks[i];
+        if (m->active && m->row > at + count) m->row -= count;
+    }
+    for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
+    vt->dirty = true;
+}
+
+static void write_text_row(Vt* vt, int r, const char* text, uint16_t attr) {
+    if (r < 0 || r >= vt->rows) return;
+    uint32_t cps[VT_MAX_COLS];
+    int count = decode_utf8(text, cps, VT_MAX_COLS);
+    VtCell (*screen)[VT_MAX_COLS] = vt->in_alt ? vt->alt : vt->cells;
+    for (int c = 0; c < vt->cols; c++) {
+        blank_cell(vt, &screen[r][c]);
+        screen[r][c].cp = c < count ? cps[c] : ' ';
+        screen[r][c].attr = attr;
     }
 }
 
@@ -1039,6 +1108,7 @@ static void finish_osc(Vt* vt) {
         if (m != NULL && n > 1) {
             set_element_text(m, f[1]);
             int ticks = n > 2 ? atoi(f[2]) : 40;
+            m->id = vt->next_auto_id++;
             m->expiry = toast_expiry(vt, ticks);
             vt->toast_id = m->id;
             for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
@@ -1389,9 +1459,14 @@ static void run_single_action(Vt* vt, char* action) {
             dirty_modal_rows(vt);
         }
     } else if (strcmp(f[0], "details") == 0 && n > 3) {
-        index_down(vt);
+        // El elemento se crea aquí mismo: abre hueco y baja lo que sigue.
+        int at = vt->action_row > 0 ? vt->action_row : vt->cy;
+        insert_blank_lines(vt, at, 1);
         VtMark* m = alloc_element(vt, EL_DETAILS, atoi(f[1]));
         if (m != NULL) {
+            m->row = at + 1;
+            m->line_id = vt->line_ids[at + 1];
+            mark_dirty(vt, at + 1);
             set_element_text(m, f[2]);
             size_t len = strlen(f[3]);
             if (len >= sizeof(m->body)) len = sizeof(m->body) - 1;
@@ -1456,6 +1531,7 @@ static void run_single_action(Vt* vt, char* action) {
         if (m != NULL) {
             set_element_text(m, f[1]);
             int ticks = n > 2 ? atoi(f[2]) : 40;
+            m->id = vt->next_auto_id++;
             m->expiry = toast_expiry(vt, ticks);
             vt->toast_id = m->id;
             for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
@@ -1519,6 +1595,7 @@ static void run_action(Vt* vt, const char* action) {
 bool vt_element_click(Vt* vt, int row, int col, int button) {
     if (button != 0) return false;
     if (overlay_click(vt, row, col)) return true;
+    vt->action_row = row;
     int idx = vt_element_at(vt, row, col);
     if (idx < 0) return false;
     VtMark* m = &vt->marks[idx];
@@ -1539,13 +1616,39 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
         return true;
     }
     if (m->kind == EL_DETAILS) {
-        m->value = m->value ? 0 : 1;
+        int row = -1;
+        for (int r = 0; r < vt->rows; r++) {
+            if (line_id_at(vt, r) == m->line_id) { row = r; break; }
+        }
+        if (row < 0) return false;
+        if (!m->value) {
+            int count = 1;
+            for (const char* p = m->body; *p != '\0'; p++)
+                if (*p == '~') count++;
+            insert_blank_lines(vt, row, count);
+            const char* part = m->body;
+            for (int i = 0; part != NULL && i < count; i++) {
+                const char* end = strchr(part, '~');
+                size_t len = end != NULL ? (size_t)(end - part) : strlen(part);
+                char text[VT_MARK_TEXT];
+                if (len >= sizeof(text)) len = sizeof(text) - 1;
+                memcpy(text, part, len);
+                text[len] = '\0';
+                write_text_row(vt, row + 1 + i, text,
+                               VT_ATTR_DEF_FG | VT_ATTR_DEF_BG | VT_ATTR_BOLD);
+                part = end != NULL ? end + 1 : NULL;
+            }
+            m->max = count;
+            m->value = 1;
+        } else {
+            delete_lines(vt, row, m->max);
+            m->value = 0;
+            m->max = 0;
+        }
         char out[128];
         snprintf(out, sizeof(out), "DETALLES %d: %s", m->id,
                  m->value ? "expandido" : "plegado");
         show_event(vt, m->line_id, out, (int)strlen(m->text) + 4);
-        mark_dirty_for_line(vt, m->line_id);
-        vt->dirty = true;
         return true;
     }
     if (m->kind == EL_CHECKBOX) {
@@ -1997,15 +2100,17 @@ static void build_toast(Vt* vt) {
     }
 }
 
-static VtCell rendered_cell(Vt* vt, int r, int c, bool has_mark) {
+static VtCell rendered_cell(Vt* vt, int r, int c, uint16_t mark_mask) {
     VtCell cell;
     VtCell* row = row_at(vt, r);
     if (row == NULL) clear_cell(&cell);
     else cell = row[c];
     if (cell.cp == 0) cell.cp = ' ';
 
-    // Floating modal overlay wins over every other layer.
-    if (in_modal(vt, r, c)) {
+    // Overlay geometry is computed once per frame by build_modal/build_toast.
+    if (vt->modal_h > 0 && r >= vt->modal_top &&
+        r < vt->modal_top + vt->modal_h && c >= vt->modal_left &&
+        c < vt->modal_left + vt->modal_w) {
         int lr = r - vt->modal_top, lc = c - vt->modal_left;
         cell.cp = vt->modal_cps[lr][lc] ? vt->modal_cps[lr][lc] : ' ';
         cell.combining = 0;  // no heredar marcas diacríticas del modelo VT
@@ -2029,11 +2134,12 @@ static VtCell rendered_cell(Vt* vt, int r, int c, bool has_mark) {
     }
 
     // Non-VT elements follow their line_id, including into the scrollback.
-    if (!has_mark) return cell;
-    int line_id = line_id_at(vt, r);
-    for (int i = 0; i < VT_MAX_MARKS; i++) {
+    if (mark_mask == 0) return cell;
+    uint16_t mask = mark_mask;
+    while (mask != 0) {
+        int i = __builtin_ctz((unsigned)mask);
+        mask &= (uint16_t)(mask - 1);
         VtMark* m = &vt->marks[i];
-        if (!m->active || m->line_id != line_id) continue;
 
         if (m->kind == EL_HR) {
             cell.cp = ' ';
@@ -2083,10 +2189,8 @@ static VtCell rendered_cell(Vt* vt, int r, int c, bool has_mark) {
             }
             case EL_DETAILS: {
                 char line[VT_MARK_TEXT];
-                snprintf(line, sizeof(line), "%c %s%s%s",
-                         m->value ? 'v' : '>', m->text,
-                         m->value && m->body[0] ? " - " : "",
-                         m->value ? m->body : "");
+                snprintf(line, sizeof(line), "%c %s",
+                         m->value ? 'v' : '>', m->text);
                 int count = decode_utf8(line, glyphs, VT_MARK_TEXT);
                 if (c >= count) continue;
                 cell.cp = glyphs[c];
@@ -2227,13 +2331,16 @@ char* vt_render(Vt* vt) {
 
     // Precompute rows that can be overlaid, so the hot per-cell loop never
     // scans the mark table when no mark is on that row.
-    bool mark_rows[VT_MAX_ROWS];
-    memset(mark_rows, 0, sizeof(mark_rows));
+    uint16_t mark_mask[VT_MAX_ROWS];
+    memset(mark_mask, 0, sizeof(mark_mask));
     for (int i = 0; i < VT_MAX_MARKS; i++) {
         if (!vt->marks[i].active) continue;
         int id = vt->marks[i].line_id;
         for (int r = 0; r < vt->rows; r++) {
-            if (line_id_at(vt, r) == id) { mark_rows[r] = true; break; }
+            if (line_id_at(vt, r) == id) {
+                mark_mask[r] |= (uint16_t)(1u << i);
+                break;
+            }
         }
     }
 
@@ -2248,7 +2355,7 @@ char* vt_render(Vt* vt) {
         if (!full && !vt->dirty_rows[r]) continue;
         vt->dirty_rows[r] = false;
         for (int c = 0; c < vt->cols; c++) {
-            VtCell cell = rendered_cell(vt, r, c, mark_rows[r]);
+            VtCell cell = rendered_cell(vt, r, c, mark_mask[r]);
             if (!full && cell_equal(&cell, &vt->shadow[r][c])) {
                 in_run = false;
                 continue;

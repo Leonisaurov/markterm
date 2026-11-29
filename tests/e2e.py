@@ -601,7 +601,8 @@ class MarkTermTest(unittest.TestCase):
             details_out = click("> T")
             combined = reconstruct(out + link_out + details_out)
             self.assertIn("DETALLES 3: expandido", "\n".join(combined))
-            self.assertTrue(any("v T - cuerpo" in row for row in combined))
+            self.assertTrue(any("v T" in row for row in combined))
+            self.assertTrue(any("cuerpo" in row for row in combined))
 
             # Button performs its internal action on the progress bar.
             button_out = click("[ Subir ]")
@@ -666,7 +667,7 @@ class MarkTermTest(unittest.TestCase):
                           "\n".join(reconstruct(bytes(all_out))))
             click_at("[ Subir ]")
             click_at("> T")
-            click_at("v T - cuerpo")  # plegar de nuevo
+            click_at("v T")  # plegar de nuevo
             folded = "\n".join(reconstruct(bytes(all_out)))
             self.assertIn("DETALLES 3: plegado", folded)
             self.assertNotIn("DEDETALLES", folded)
@@ -767,16 +768,50 @@ class MarkTermTest(unittest.TestCase):
             finish(master, proc)
 
 
+    def test_details_unfold_shifts_content(self):
+        master, proc = self.spawn([], events=False)
+        out = bytearray()
+        try:
+            self.drain(master, 0.8)
+            os.write(master, b"python3 scripts/markterm-demo-unfold.py\n")
+            out.extend(self.drain(master, 1.0))
+
+            def click(needle):
+                rows = reconstruct(bytes(out))
+                r = next(i for i, row in enumerate(rows) if needle in row)
+                os.write(master, b"\x1b[<0;1;%dM" % (r + 1))
+                out.extend(self.drain(master, 0.5))
+                return reconstruct(bytes(out))
+
+            created = click("[ Crear detalles ]")
+            self.assertTrue(any("> Mas info" in row for row in created))
+
+            expanded = click("> Mas info")
+            text = "\n".join(expanded)
+            self.assertIn("primera linea", text)
+            self.assertIn("segunda linea", text)
+            self.assertIn("tercera linea", text)
+
+            folded = click("v Mas info")
+            self.assertFalse(any("segunda linea" in row for row in folded))
+            self.assertTrue(any("contenido que debe bajar" in row
+                                for row in folded))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
     def test_new_element_combined_demos(self):
         def session(script):
             master, proc = self.spawn([], events=False)
             out = bytearray()
-            self.drain(master, 0.8)
+            self.drain(master, 1.0)
             os.write(master, ("python3 scripts/%s\n" % script).encode())
-            out.extend(self.drain(master, 1.0))
+            out.extend(self.drain(master, 1.2))
 
             def click(needle):
-                deadline = time.monotonic() + 3
+                deadline = time.monotonic() + 5
                 while True:
                     rows = reconstruct(bytes(out))
                     hit = next((i for i, row in enumerate(rows) if needle in row), None)

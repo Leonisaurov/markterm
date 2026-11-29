@@ -577,7 +577,8 @@ static void test_elements(void) {
     assert(vt_element_click(vt, 0, 0, 0));
     vt->force_redraw = true;
     frame = vt_render(vt);
-    assert(strstr(frame, "v Titulo - Cuerpo") != NULL);
+    assert(strstr(frame, "v Titulo") != NULL);
+    assert(strstr(frame, "Cuerpo") != NULL);  // cuerpo en su propia línea
     free(frame);
 
     reply_buffer[0] = '\0';

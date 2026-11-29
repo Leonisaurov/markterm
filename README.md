@@ -108,7 +108,12 @@ $ python3 scripts/markterm-demo-toolbar.py           # barra, +, -, link, hr
 $ python3 scripts/markterm-demo-form.py              # checkbox + select + slider + toast
 $ python3 scripts/markterm-demo-dashboard.py         # tabs + tabla + barra + toast
 $ python3 scripts/markterm-demo-settings.py          # checkboxes encadenados + ajustes
+$ python3 scripts/markterm-demo-unfold.py            # botón crea details; el contenido baja/sube
 ```
+
+`<details>` es un bloque real: al desplegar inserta sus líneas justo debajo y
+desplaza todo lo posterior hacia abajo; al plegar lo deshace y todo vuelve
+arriba. Un botón con `details|...` crea el bloque en su propia fila, no al final.
 
 Ejemplo completo (barra + botón que la sube al hacer clic):
 
