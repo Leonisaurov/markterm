@@ -243,6 +243,8 @@ int main(int argc, char** argv) {
     }
 
     bool demo = argc > 1 && strcmp(argv[1], "--demo") == 0;
+    int argi = demo ? 2 : 1;
+    bool wrapped_command = argc > argi;
 
     struct termios saved;
     bool have_term = ti_tty_raw(STDIN_FILENO, &saved) == 0;
@@ -272,7 +274,6 @@ int main(int argc, char** argv) {
     setenv("MARKTERM", "1", 1);  // scripts can detect the private escape environment
     char* shell = getenv("SHELL");
     if (shell == NULL || shell[0] == '\0') shell = "/bin/sh";
-    int argi = demo ? 2 : 1;
     char** cmd;
     if (argc > argi) {
         cmd = calloc((size_t)(argc - argi + 1), sizeof(char*));
@@ -422,11 +423,12 @@ int main(int argc, char** argv) {
             pid_t reaped = waitpid(pty.child, &status, WNOHANG);
             if (reaped == pty.child) {
                 pty.child = -1;
-                if (vt_has_active_marks(&vt) || child_gone) {
-                    // Keep the elements alive like HTML components; the
-                    // wrapped command has exited but its elements persist.
+                if (wrapped_command && vt_has_active_marks(&vt)) {
+                    // A one-shot script may leave HTML-like elements behind;
+                    // keep them alive until Ctrl+C.
                     child_gone = true;
                 } else {
+                    // The interactive shell exited: leave markterm with it.
                     break;
                 }
             }

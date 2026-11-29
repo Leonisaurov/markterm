@@ -761,6 +761,23 @@ class MarkTermTest(unittest.TestCase):
             finish(master, proc)
 
 
+    def test_exit_closes_markterm_with_active_elements(self):
+        master, proc = self.spawn([], events=False)
+        try:
+            self.drain(master, 0.8)
+            os.write(master, b"python3 scripts/markterm-demo-progress-button.py\n")
+            self.drain(master, 0.8)
+            os.write(master, b"exit\r")
+            deadline = time.monotonic() + 3
+            while proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertIsNotNone(proc.poll())
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
     def test_events_are_silent_by_default(self):
         master, proc = self.spawn(["bash", "--norc", "-i"], events=False)
         out = bytearray()
@@ -831,7 +848,7 @@ class MarkTermTest(unittest.TestCase):
             self.assertFalse(any("╭" in row for row in after))
             self.assertIn("DIALOGO valor: OK", "\n".join(after))
             self.assertIn("[ Abrir dialogo ]", "\n".join(after))
-            self.assertIn("Continuar? OK", "\n".join(after))  # elemento inline
+            self.assertFalse(any("Continuar? OK" in row for row in after))
         finally:
             if proc.poll() is None:
                 proc.kill()

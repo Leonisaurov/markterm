@@ -1651,31 +1651,10 @@ static VtCell rendered_cell(Vt* vt, int r, int c, bool has_mark) {
                 break;
             }
             case EL_INPUT:
-            case EL_DIALOG: {
-                // Mientras está abierto lo dibuja la capa flotante; al cerrar
-                // el elemento debe seguir visible en su propia línea.
-                if (vt->modal_active) continue;
-                char line[VT_MARK_TEXT];
-                size_t cap = sizeof(line) - 2;
-                size_t used = strlen(m->text);
-                if (used > cap) used = cap;
-                memcpy(line, m->text, used);
-                size_t vlen = strlen(vt->modal_value);
-                if (used >= cap) vlen = 0;
-                else if (vlen > cap - used - 1) vlen = cap - used - 1;
-                if (vlen > 0) {
-                    line[used++] = ' ';
-                    memcpy(line + used, vt->modal_value, vlen);
-                    used += vlen;
-                }
-                line[used++] = ' ';
-                line[used] = '\0';
-                int count = decode_utf8(line, glyphs, VT_MARK_TEXT);
-                if (c >= count) continue;
-                cell.cp = glyphs[c];
-                style |= VT_ATTR_REVERSE | VT_ATTR_BOLD;
-                break;
-            }
+            case EL_DIALOG:
+                // Only the floating overlay draws modals. Once it closes the
+                // element leaves no primitive inline text behind.
+                continue;
             default:
                 continue;
         }

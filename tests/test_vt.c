@@ -749,7 +749,7 @@ static void test_floating_modal_cleanup(void) {
     frame = vt_render(vt);
     assert(strstr(frame, "\xe2\x95\xad") == NULL);   // sin residuo
     assert(strstr(frame, "\xe2\x95\xb0") == NULL);   // ╰
-    assert(strstr(frame, "Pregunta?") != NULL);      // elemento inline sigue vivo
+    assert(strstr(frame, "Pregunta?") == NULL);      // sin versión inline
     free(frame);
     puts("floating modal cleanup OK");
 }
