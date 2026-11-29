@@ -2,6 +2,7 @@
 
 import os
 import pathlib
+import re
 import pty
 import select
 import subprocess
@@ -65,6 +66,9 @@ class MarkTermTest(unittest.TestCase):
             self.assertEqual(proc.wait(timeout=5), 0)
             self.assertIn(b"MARKTERM", bytes(output))
             self.assertIn(b"\x1b[48;2;255;255;255m", bytes(output))
+            positions = re.findall(rb"\x1b\[(\d+);(\d+)H", bytes(output))
+            self.assertTrue(positions)
+            self.assertGreaterEqual(int(positions[-1][0]), 3)  # shell row, not mark row
         finally:
             if proc.poll() is None:
                 proc.kill()

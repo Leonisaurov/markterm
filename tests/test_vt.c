@@ -206,6 +206,31 @@ static void test_mark_follows_scroll(void) {
     puts("mark follows scroll OK");
 }
 
+static bool frame_ends_at_cursor(const char* frame, int row, int col) {
+    char expected[32];
+    snprintf(expected, sizeof(expected), "\x1b[%d;%dH", row + 1, col + 1);
+    size_t n = strlen(expected), m = strlen(frame);
+    return m >= n && strcmp(frame + m - n, expected) == 0;
+}
+
+static void test_cursor_restored_after_cell_writes(void) {
+    Vt* vt = make_vt(3, 20);
+    vt_feed(vt, "A", 1);
+    char* frame = vt_render(vt);
+    assert(frame_ends_at_cursor(frame, 0, 1));
+    free(frame);
+
+    // A mark writes cells on another row: the host cursor must still end at
+    // the emulated shell cursor, not at the end of the mark text.
+    const char* setup = "\x1b[1;1H\x1b]9901;XX\x07\x1b[3;1H";
+    vt_feed(vt, setup, strlen(setup));
+    for (int i = 0; i < 10; i++) vt_tick(vt);
+    frame = vt_render(vt);
+    assert(frame_ends_at_cursor(frame, 2, 0));
+    free(frame);
+    puts("cursor restored after writes OK");
+}
+
 static void test_differential_render(void) {
     Vt* vt = make_vt(24, 80);
     char* first = vt_render(vt);
@@ -263,6 +288,7 @@ int main(void) {
     test_split_osc_st();
     test_mark_follows_scroll();
     test_differential_render();
+    test_cursor_restored_after_cell_writes();
     test_speed_option();
     test_separator();
     puts("markterm vt OK");

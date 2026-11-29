@@ -674,6 +674,7 @@ char* vt_render(Vt* vt) {
         vt->force_redraw = false;
     }
 
+    bool wrote_cells = false;
     bool in_run = false;
     int run_row = 0, prev_col = -1;
     bool style_set = false;
@@ -703,6 +704,7 @@ char* vt_render(Vt* vt) {
                 memcpy(last_bg, cell.bg, 3);
             }
             append_cp(&buf, &len, &cap, cell.cp);
+            wrote_cells = true;
             vt->shadow[r][c] = cell;
             prev_col = c;
         }
@@ -715,8 +717,12 @@ char* vt_render(Vt* vt) {
                vt->cursor_visible ? "\x1b[?25h" : "\x1b[?25l", 6);
         vt->cursor_visible_last = vt->cursor_visible;
     }
+    // Cell writes leave the host cursor at the end of the last run, so we
+    // must restore it after every frame that emitted any cell, even when the
+    // emulated cursor itself has not moved.
     if (vt->cursor_visible &&
-        (vt->cx != vt->cursor_shown_x || vt->cy != vt->cursor_shown_y)) {
+        (wrote_cells || vt->cx != vt->cursor_shown_x ||
+         vt->cy != vt->cursor_shown_y)) {
         append_cursor(&buf, &len, &cap, vt->cy, vt->cx);
         vt->cursor_shown_x = vt->cx;
         vt->cursor_shown_y = vt->cy;
