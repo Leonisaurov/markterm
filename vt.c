@@ -580,8 +580,12 @@ static void csi(Vt* vt, const char* params, char final) {
             for (int c = vt->cols - n; c < vt->cols; c++) blank_cell(vt, &row[c]);
             break;
         }
-        case 'S': scroll_region(vt, a, true); break;
-        case 'T': scroll_region(vt, a, false); break;
+        case 'S':
+        case 'T': {
+            int n = a > vt->rows ? vt->rows : a;
+            scroll_region(vt, n, final == 'S');
+            break;
+        }
         case 's':
             vt->saved_x = vt->cx;
             vt->saved_y = vt->cy;

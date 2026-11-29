@@ -276,9 +276,16 @@ int main(int argc, char** argv) {
     char** cmd;
     if (argc > argi) {
         cmd = calloc((size_t)(argc - argi + 1), sizeof(char*));
-        for (int i = argi; i < argc; i++) cmd[i - argi] = argv[i];
     } else {
         cmd = calloc(3, sizeof(char*));
+    }
+    if (cmd == NULL) {
+        fprintf(stderr, "markterm: sin memoria para los argumentos\n");
+        return EXIT_FAILURE;
+    }
+    if (argc > argi) {
+        for (int i = argi; i < argc; i++) cmd[i - argi] = argv[i];
+    } else {
         cmd[0] = shell;
         if (strcmp(shell, "/bin/bash") == 0 || strcmp(shell, "bash") == 0) {
             cmd[1] = "-l";

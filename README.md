@@ -28,12 +28,21 @@ the screen model, the marquee element and the renderer.
 git submodule update --init --recursive
 make          # builds the backend first
 make test     # VT unit tests + PTY end-to-end smoke test
-make demo     # pinta todos los elementos con pausas y abre una shell dentro
-./markterm    # wraps $SHELL (or ./markterm cmd args)
-./markterm --demo            # muestra mark + separador sobre el prompt
-./markterm --help
-./markterm --version
+make demo     # arranca markterm (igual que ./markterm)
 ```
+
+**Flujo normal:** primero entra en markterm y después ejecuta los scripts
+desde su terminal. Los escape codes son privados del puente y solo funcionan
+dentro de él:
+
+```sh
+./markterm
+$ python3 scripts/markterm-demo-cascade.py
+$ python3 scripts/markterm-demo-toolbar.py
+```
+
+Otras opciones: `./markterm --demo` (mark + separador al arrancar),
+`./markterm --help`, `./markterm --version`.
 
 ## Scripts por elemento
 
@@ -41,46 +50,39 @@ Cada utilidad emite un elemento y, cuando tiene interacción, imprime lo que
 recibe del hijo. **Solo funcionan dentro de markterm** (exporta `MARKTERM=1`);
 fuera de él terminan con un mensaje explicativo.
 
+Dentro de la terminal de markterm:
+
 ```sh
-./markterm python3 scripts/markterm-mark.py "Hola"
-./markterm python3 scripts/markterm-hr.py
-./markterm python3 scripts/markterm-speed.py 12
-./markterm python3 scripts/markterm-link.py https://example.com ENLACE
-./markterm python3 scripts/markterm-progress.py 1 10
-./markterm python3 scripts/markterm-progress-set.py 1 90
-./markterm python3 scripts/markterm-button.py 9 Pulsar "HECHO"
-./markterm python3 scripts/markterm-details.py 3 Resumen "cuerpo"
+$ python3 scripts/markterm-mark.py "Hola"
+$ python3 scripts/markterm-hr.py
+$ python3 scripts/markterm-speed.py 12
+$ python3 scripts/markterm-link.py https://example.com ENLACE
+$ python3 scripts/markterm-progress.py 1 10
+$ python3 scripts/markterm-progress-set.py 1 90
+$ python3 scripts/markterm-button.py 9 Pulsar "HECHO"
+$ python3 scripts/markterm-details.py 3 Resumen "cuerpo"
+$ python3 scripts/markterm-input.py 5 "Nombre:"
+$ python3 scripts/markterm-dialog.py 6 "¿Continuar?"
 ```
 
-Por defecto solo **registran** el elemento y terminan: el elemento sigue vivo
-en markterm (como un componente HTML), y markterm muestra los eventos en la
-última línea (`BOTON 9: ...`, `ENLACE: ...`, `INPUT: ...`). Para que un script
-también lea la respuesta OSC por sí mismo, añade `--listen` a
-`markterm-button.py`, `markterm-link.py`, `markterm-input.py` o
-`markterm-dialog.py`:
+Cada script solo **registra** el elemento y termina; el elemento queda vivo en
+markterm como un componente HTML, en su propia línea, con el prompt funcionando
+debajo. markterm gestiona los clics y muestra los eventos alineados a la
+derecha de esa línea (`BOTON 9: ...`, `URL: ...`, `DIALOGO valor: ...`).
+
+Las acciones de un botón pueden encadenarse con `+` (un `+` literal se escribe
+`\+`) y crear otros elementos: `progress|<id>|<delta>`, `input|<id>|<prompt>`,
+`dialog|<id>|<prompt>`, `details|<id>|<summary>|<body>`, `link|<url>|<label>`,
+`mark|<texto>`, `hr` y `close|<id>`. markterm las ejecuta internamente, sin
+scripts escuchando.
+
+Muestras combinadas (ejecutarlas **dentro** de markterm):
 
 ```sh
-
-./markterm python3 scripts/markterm-input.py 5 "Nombre:"
-./markterm python3 scripts/markterm-dialog.py 6 "¿Continuar?"
-```
-
-También puedes abrir `./markterm` y ejecutarlos desde su shell. Los elementos
-quedan como texto normal en su línea, el prompt sigue funcionando y markterm
-gestiona los clics internamente. Acción soportada en botones: `progress:<id>:<delta>`.
-
-Las acciones de un botón pueden encadenarse con `+` y crear otros elementos:
-`progress|<id>|<delta>`, `input|<id>|<prompt>`, `dialog|<id>|<prompt>`,
-`details|<id>|<summary>|<body>`, `link|<url>|<label>`, `mark|<texto>`, `hr` y
-`close|<id>`. markterm las ejecuta internamente, sin scripts escuchando.
-
-Muestras combinadas:
-
-```sh
-./markterm python3 scripts/markterm-demo-progress-button.py   # barra + botón
-./markterm python3 scripts/markterm-demo-cascade.py           # botón -> diálogo
-./markterm python3 scripts/markterm-demo-chain.py             # botón -> details + mark
-./markterm python3 scripts/markterm-demo-toolbar.py           # barra, +, -, link, hr
+$ python3 scripts/markterm-demo-progress-button.py   # barra + botón
+$ python3 scripts/markterm-demo-cascade.py           # botón -> diálogo
+$ python3 scripts/markterm-demo-chain.py             # botón -> details + mark
+$ python3 scripts/markterm-demo-toolbar.py           # barra, +, -, link, hr
 ```
 
 Ejemplo completo (barra + botón que la sube al hacer clic):

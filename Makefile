@@ -30,7 +30,7 @@ bench: tests/bench_vt
 	./tests/bench_vt
 
 demo: markterm
-	./markterm ./tests/demo_elements.sh
+	./markterm
 
 clean:
 	$(MAKE) -C $(TI_DIR) clean

@@ -3,19 +3,13 @@
 import os
 import sys
 
-from markterm_osc import emit, read_reply, require_markterm
+from markterm_osc import emit, require_markterm
 
 require_markterm()
-listen = "--listen" in sys.argv
-args = [a for a in sys.argv[1:] if a != "--listen"]
-if len(args) < 2:
-    raise SystemExit("uso: markterm-dialog.py [--listen] <id> <prompt>")
+if len(sys.argv) < 3:
+    raise SystemExit("uso: markterm-dialog.py <id> <prompt>")
 
 os.write(1, b"\n")
-emit("9912;%s;%s" % (args[0], " ".join(args[1:])))
+emit("9912;%s;%s" % (sys.argv[1], " ".join(sys.argv[2:])))
 os.write(1, b"\n")
 print("Diálogo listo: escribe y Enter (Esc cancela)", flush=True)
-
-if listen:
-    reply = read_reply(30)
-    print("DIALOGO: %s" % reply, flush=True)
