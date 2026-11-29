@@ -786,13 +786,21 @@ class MarkTermTest(unittest.TestCase):
             created = click("[ Crear detalles ]")
             self.assertTrue(any("> Mas info" in row for row in created))
 
+            def row_of(rows, needle):
+                return next(i for i, row in enumerate(rows) if needle in row)
+
+            before_row = row_of(created, "contenido que debe bajar")
             expanded = click("> Mas info")
             text = "\n".join(expanded)
             self.assertIn("primera linea", text)
             self.assertIn("segunda linea", text)
             self.assertIn("tercera linea", text)
+            self.assertGreater(row_of(expanded, "contenido que debe bajar"),
+                               before_row)
 
             folded = click("v Mas info")
+            self.assertEqual(row_of(folded, "contenido que debe bajar"),
+                             before_row)
             self.assertFalse(any("segunda linea" in row for row in folded))
             self.assertTrue(any("contenido que debe bajar" in row
                                 for row in folded))
@@ -806,7 +814,12 @@ class MarkTermTest(unittest.TestCase):
         def session(script):
             master, proc = self.spawn([], events=False)
             out = bytearray()
-            self.drain(master, 1.0)
+            deadline = time.monotonic() + 5
+            while not any("❯" in row for row in reconstruct(bytes(out))) and \
+                    time.monotonic() < deadline:
+                out.extend(self.drain(master, 0.2))
+            if not any("❯" in row for row in reconstruct(bytes(out))):
+                out.extend(self.drain(master, 0.5))
             os.write(master, ("python3 scripts/%s\n" % script).encode())
             out.extend(self.drain(master, 1.2))
 

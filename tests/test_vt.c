@@ -769,6 +769,30 @@ static void test_new_elements(void) {
     puts("new elements OK");
 }
 
+static void test_details_at_bottom(void) {
+    Vt* vt = make_vt(24, 60);
+    vt_feed(vt, "\x1b[24;1H", strlen("\x1b[24;1H"));
+    vt_feed(vt, "\x1b]9908;1;B;details|20|M|a~b~c\x07",
+            strlen("\x1b]9908;1;B;details|20|M|a~b~c\x07"));
+    assert(vt_element_click(vt, 23, 0, 0));
+    VtMark* d = NULL;
+    for (int i = 0; i < VT_MAX_MARKS; i++) {
+        if (vt->marks[i].active && vt->marks[i].kind == EL_DETAILS) {
+            d = &vt->marks[i];
+            break;
+        }
+    }
+    assert(d != NULL);
+    assert(d->row >= 0 && d->row < vt->rows);
+    assert(vt_element_at(vt, d->row, 0) >= 0);
+    assert(vt_element_click(vt, d->row, 0, 0));   // desplegar
+    assert(d->value == 1 && d->max > 0);
+    assert(vt_element_click(vt, d->row, 0, 0));  // plegar
+    assert(d->value == 0 && d->max == 0);
+    free(vt_render(vt));
+    puts("details at bottom OK");
+}
+
 static void test_modal_action_keeps_cursor_row(void) {
     Vt* vt = make_vt(8, 60);
     vt_feed(vt, "\x1b]9908;3;D;dialog|5|P?\x07",
@@ -893,6 +917,7 @@ int main(void) {
     test_event_after_scroll();
     test_events_off_by_default();
     test_modal_action_keeps_cursor_row();
+    test_details_at_bottom();
     test_new_elements();
     test_action_chains();
     test_floating_modal_cleanup();

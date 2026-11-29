@@ -178,10 +178,11 @@ static void erase(Vt* vt, int r1, int r2, int c1, int c2) {
 
 // Inserta filas en blanco justo debajo de `at`, desplazando el contenido
 // posterior hacia abajo (como un <details> que se despliega en HTML).
-static void insert_blank_lines(Vt* vt, int at, int count) {
-    if (at < 0 || at >= vt->rows || count <= 0) return;
+static int insert_blank_lines(Vt* vt, int at, int count) {
+    if (at < 0 || at >= vt->rows || count <= 0) return 0;
+    if (vt->view != 0) vt->view = 0;  // el modelo físico debe coincidir
     if (at + count >= vt->rows) count = vt->rows - 1 - at;
-    if (count <= 0) return;
+    if (count <= 0) return 0;
     VtCell (*screen)[VT_MAX_COLS] = vt->in_alt ? vt->alt : vt->cells;
     for (int r = vt->rows - 1; r >= at + 1 + count; r--) {
         memcpy(screen[r], screen[r - count], (size_t)vt->cols * sizeof(VtCell));
@@ -203,12 +204,14 @@ static void insert_blank_lines(Vt* vt, int at, int count) {
     }
     for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
     vt->dirty = true;
+    return count;
 }
 
-static void delete_lines(Vt* vt, int at, int count) {
-    if (at < 0 || at >= vt->rows || count <= 0) return;
+static int delete_lines(Vt* vt, int at, int count) {
+    if (at < 0 || at >= vt->rows || count <= 0) return 0;
+    if (vt->view != 0) vt->view = 0;
     if (at + count >= vt->rows) count = vt->rows - 1 - at;
-    if (count <= 0) return;
+    if (count <= 0) return 0;
     VtCell (*screen)[VT_MAX_COLS] = vt->in_alt ? vt->alt : vt->cells;
     for (int r = at + 1; r + count < vt->rows; r++) {
         memcpy(screen[r], screen[r + count], (size_t)vt->cols * sizeof(VtCell));
@@ -229,6 +232,7 @@ static void delete_lines(Vt* vt, int at, int count) {
     }
     for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
     vt->dirty = true;
+    return count;
 }
 
 static void write_text_row(Vt* vt, int r, const char* text, uint16_t attr) {
@@ -1461,9 +1465,16 @@ static void run_single_action(Vt* vt, char* action) {
     } else if (strcmp(f[0], "details") == 0 && n > 3) {
         // El elemento se crea aquí mismo: abre hueco y baja lo que sigue.
         int at = vt->action_row > 0 ? vt->action_row : vt->cy;
-        insert_blank_lines(vt, at, 1);
+        if (at < 0 || at >= vt->rows) at = vt->cy;
+        if (at + 1 >= vt->rows) at = vt->rows - 2;
+        int inserted = insert_blank_lines(vt, at, 1);
         VtMark* m = alloc_element(vt, EL_DETAILS, atoi(f[1]));
-        if (m != NULL) {
+        if (m == NULL) return;
+        if (inserted <= 0) {
+            m->active = false;
+            return;
+        }
+        {
             m->row = at + 1;
             m->line_id = vt->line_ids[at + 1];
             mark_dirty(vt, at + 1);
@@ -1625,9 +1636,19 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
             int count = 1;
             for (const char* p = m->body; *p != '\0'; p++)
                 if (*p == '~') count++;
-            insert_blank_lines(vt, row, count);
+            // Si no caben todas las líneas, desplaza primero la pantalla
+            // hacia arriba (con scrollback) para hacer sitio.
+            int room = vt->rows - 1 - row;
+            if (count > room) {
+                int need = count - room;
+                scroll_region(vt, need, true);
+                row -= need;
+                if (row < 0) row = 0;
+            }
+            int inserted = insert_blank_lines(vt, row, count);
+            if (inserted <= 0) return false;
             const char* part = m->body;
-            for (int i = 0; part != NULL && i < count; i++) {
+            for (int i = 0; part != NULL && i < inserted; i++) {
                 const char* end = strchr(part, '~');
                 size_t len = end != NULL ? (size_t)(end - part) : strlen(part);
                 char text[VT_MARK_TEXT];
@@ -1638,12 +1659,12 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
                                VT_ATTR_DEF_FG | VT_ATTR_DEF_BG | VT_ATTR_BOLD);
                 part = end != NULL ? end + 1 : NULL;
             }
-            m->max = count;
+            m->max = inserted;
             m->value = 1;
         } else {
             delete_lines(vt, row, m->max);
-            m->value = 0;
             m->max = 0;
+            m->value = 0;
         }
         char out[128];
         snprintf(out, sizeof(out), "DETALLES %d: %s", m->id,
