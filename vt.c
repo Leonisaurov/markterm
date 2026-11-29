@@ -86,6 +86,9 @@ void vt_init(Vt* vt, int rows, int cols) {
     vt->cols = cols > 0 && cols <= VT_MAX_COLS ? cols : 80;
     reset_state(vt);
     vt->cursor_visible = true;
+    vt->cursor_visible_last = true; /* host terminal starts with cursor shown */
+    vt->cursor_shown_x = -1;
+    vt->cursor_shown_y = -1;
     for (int r = 0; r < VT_MAX_ROWS; r++) {
         for (int c = 0; c < VT_MAX_COLS; c++) clear_cell(&vt->cells[r][c]);
     }
@@ -95,6 +98,8 @@ void vt_init(Vt* vt, int rows, int cols) {
 
 void vt_resize(Vt* vt, int rows, int cols) {
     if (rows <= 0 || rows > VT_MAX_ROWS || cols <= 0 || cols > VT_MAX_COLS) return;
+    vt->dirty = true;
+    vt->force_redraw = true;
     vt->rows = rows;
     vt->cols = cols;
     if (vt->cx >= cols) vt->cx = cols - 1;
@@ -387,6 +392,8 @@ static void csi(Vt* vt, const char* params, char final) {
                                 vt->view = 0;
                             }
                             vt->in_alt = set;
+                            vt->dirty = true;
+                            vt->force_redraw = true;
                             memset(vt->alt, 0, sizeof(vt->alt));
                             for (int r = 0; r < VT_MAX_ROWS; r++) {
                                 for (int c = 0; c < VT_MAX_COLS; c++) clear_cell(&vt->alt[r][c]);
@@ -478,6 +485,7 @@ static void finish_osc(Vt* vt) {
 }
 
 void vt_feed(Vt* vt, const char* data, size_t len) {
+    if (len > 0) vt->dirty = true;
     for (size_t i = 0; i < len; i++) {
         unsigned char ch = (unsigned char)data[i];
         switch (vt->state) {
@@ -535,6 +543,7 @@ void vt_tick(Vt* vt) {
         if (!m->active) continue;
         m->pos += m->speed;
         if (m->pos > vt->cols) m->pos = -m->len;
+        vt->dirty = true;
     }
 }
 
@@ -547,9 +556,14 @@ static VtCell* row_at(Vt* vt, int r) {
 }
 
 void vt_scroll(Vt* vt, int delta) {
+    int before = vt->view;
     vt->view += delta;
     if (vt->view < 0) vt->view = 0;
     if (vt->view > vt->hist_count) vt->view = vt->hist_count;
+    if (vt->view != before) {
+        vt->dirty = true;
+        vt->force_redraw = true;
+    }
 }
 
 static void emit_sgr(char** buf, size_t* len, size_t* cap, uint16_t attr,
@@ -579,57 +593,103 @@ static void emit_sgr(char** buf, size_t* len, size_t* cap, uint16_t attr,
     }
 }
 
+static VtCell rendered_cell(Vt* vt, int r, int c) {
+    VtCell cell;
+    VtCell* row = row_at(vt, r);
+    if (row == NULL) clear_cell(&cell);
+    else cell = row[c];
+    if (cell.cp == 0) cell.cp = ' ';
+
+    // The only non-VT feature: a registered <mark> overlays its row.
+    if (vt->view == 0) {
+        for (int i = 0; i < VT_MAX_MARKS; i++) {
+            VtMark* m = &vt->marks[i];
+            if (!m->active || m->row != r) continue;
+            int idx = c - m->pos;
+            if (idx >= 0 && idx < m->len) {
+                cell.cp = (uint32_t)(unsigned char)m->text[idx];
+                cell.attr = VT_ATTR_BOLD | VT_ATTR_UNDER | VT_ATTR_DEF_FG | VT_ATTR_DEF_BG;
+            } else if (c >= m->pos && c < m->pos + m->len) {
+                cell.cp = ' ';
+                cell.attr = VT_ATTR_BOLD | VT_ATTR_UNDER | VT_ATTR_DEF_FG | VT_ATTR_DEF_BG;
+            }
+        }
+    }
+    return cell;
+}
+
+static bool cell_equal(const VtCell* a, const VtCell* b) {
+    return a->cp == b->cp && a->attr == b->attr &&
+           memcmp(a->fg, b->fg, 3) == 0 && memcmp(a->bg, b->bg, 3) == 0;
+}
+
+static void append_cursor(char** buf, size_t* len, size_t* cap, int row, int col) {
+    char tmp[32];
+    int n = snprintf(tmp, sizeof(tmp), "\x1b[%d;%dH", row + 1, col + 1);
+    if (n > 0) append(buf, len, cap, tmp, (size_t)n);
+}
+
+// Emits only cells that changed since the previous frame. This keeps a moving
+// <mark> to a handful of bytes per tick instead of redrawing the whole screen.
 char* vt_render(Vt* vt) {
     char* buf = NULL;
     size_t len = 0, cap = 0;
-    append(&buf, &len, &cap, "\x1b[?25l\x1b[H", 9);
-    bool have_style = false;
+    bool full = !vt->shadow_valid || vt->force_redraw;
+
+    if (full) {
+        append(&buf, &len, &cap, "\x1b[2J", 4);
+        vt->force_redraw = false;
+    }
+
+    bool in_run = false;
+    int run_row = 0, prev_col = -1;
+    bool style_set = false;
     uint16_t last_attr = 0;
     uint8_t last_fg[3] = {0}, last_bg[3] = {0};
 
     for (int r = 0; r < vt->rows; r++) {
-        VtCell* row = row_at(vt, r);
         for (int c = 0; c < vt->cols; c++) {
-            VtCell cell = row != NULL ? row[c] : (VtCell){0};
-            if (cell.cp == 0) { /* wide-char continuation */ }
-            if (row == NULL) clear_cell(&cell);
-            if (cell.cp == 0) cell.cp = ' ';
-
-            uint16_t attr = cell.attr;
-            bool mark = false;
-            if (vt->view == 0) {
-                for (int i = 0; i < VT_MAX_MARKS; i++) {
-                    VtMark* m = &vt->marks[i];
-                    if (!m->active || m->row != r) continue;
-                    int idx = c - m->pos;
-                    if (idx >= 0 && idx < m->len) {
-                        cell.cp = (uint32_t)(unsigned char)m->text[idx];
-                        attr = VT_ATTR_BOLD | VT_ATTR_UNDER | VT_ATTR_DEF_FG | VT_ATTR_DEF_BG;
-                        mark = true;
-                    } else if (c >= m->pos && c < m->pos + m->len) {
-                        cell.cp = ' ';
-                        attr = VT_ATTR_BOLD | VT_ATTR_UNDER | VT_ATTR_DEF_FG | VT_ATTR_DEF_BG;
-                        mark = true;
-                    }
-                }
+            VtCell cell = rendered_cell(vt, r, c);
+            if (!full && cell_equal(&cell, &vt->shadow[r][c])) {
+                in_run = false;
+                continue;
             }
 
-            (void)mark;
-            if (!have_style || attr != last_attr ||
+            if (!in_run || run_row != r || prev_col != c - 1) {
+                append_cursor(&buf, &len, &cap, r, c);
+                in_run = true;
+                run_row = r;
+                style_set = false;
+            }
+            if (!style_set || cell.attr != last_attr ||
                 memcmp(cell.fg, last_fg, 3) != 0 || memcmp(cell.bg, last_bg, 3) != 0) {
-                emit_sgr(&buf, &len, &cap, attr, cell.fg, cell.bg);
-                have_style = true;
-                last_attr = attr;
+                emit_sgr(&buf, &len, &cap, cell.attr, cell.fg, cell.bg);
+                style_set = true;
+                last_attr = cell.attr;
                 memcpy(last_fg, cell.fg, 3);
                 memcpy(last_bg, cell.bg, 3);
             }
             append_cp(&buf, &len, &cap, cell.cp);
+            vt->shadow[r][c] = cell;
+            prev_col = c;
         }
-        append(&buf, &len, &cap, "\x1b[K\r\n", 5);
+        in_run = false;
     }
-    append(&buf, &len, &cap, "\x1b[0m", 4);
-    if (vt->cursor_visible) append(&buf, &len, &cap, "\x1b[?25h", 6);
-    else append(&buf, &len, &cap, "\x1b[?25l", 6);
+
+    if (vt->shadow_valid == false) vt->shadow_valid = true;
+    if (vt->cursor_visible != vt->cursor_visible_last) {
+        append(&buf, &len, &cap,
+               vt->cursor_visible ? "\x1b[?25h" : "\x1b[?25l", 6);
+        vt->cursor_visible_last = vt->cursor_visible;
+    }
+    if (vt->cursor_visible &&
+        (vt->cx != vt->cursor_shown_x || vt->cy != vt->cursor_shown_y)) {
+        append_cursor(&buf, &len, &cap, vt->cy, vt->cx);
+        vt->cursor_shown_x = vt->cx;
+        vt->cursor_shown_y = vt->cy;
+    }
+
+    vt->dirty = false;
     if (buf == NULL) {
         buf = malloc(1);
         if (buf != NULL) buf[0] = '\0';

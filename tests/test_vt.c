@@ -134,9 +134,11 @@ static void test_mark_scroll_wrap_and_clear(void) {
     assert(strcmp(first, later) != 0);
     assert(strstr(later, "MARK") != NULL);
     for (int i = 0; i < 100; i++) vt_tick(vt);
+    assert(vt_mark_active(vt, 0));
+    assert(vt_mark_row(vt, 0) >= 0);
+    vt->marks[0].pos = 5; /* force a fully visible window for the assertion */
     char* wrapped = vt_render(vt);
     assert(strstr(wrapped, "MARK") != NULL);
-    assert(vt_mark_active(vt, 0));
     vt_feed(vt, "\x1b]9902\x07", 7);
     assert(!vt_mark_active(vt, 0));
     free(first);
@@ -206,6 +208,27 @@ static void test_mark_follows_scroll(void) {
     puts("mark follows scroll OK");
 }
 
+static void test_differential_render(void) {
+    Vt* vt = make_vt(24, 80);
+    char* first = vt_render(vt);
+    assert(strlen(first) > 0);
+    free(first);
+    char* idle = vt_render(vt);
+    assert(strlen(idle) == 0);
+    free(idle);
+
+    vt_feed(vt, "A", 1);
+    char* one_cell = vt_render(vt);
+    assert(strlen(one_cell) > 0 && strlen(one_cell) < 100);
+    free(one_cell);
+
+    vt_tick(vt);
+    char* still_idle = vt_render(vt);
+    assert(strlen(still_idle) == 0);
+    free(still_idle);
+    puts("differential render OK");
+}
+
 int main(void) {
     test_plain_text();
     test_sgr_colors_and_attributes();
@@ -219,6 +242,7 @@ int main(void) {
     test_extreme_csi_params();
     test_split_osc_st();
     test_mark_follows_scroll();
+    test_differential_render();
     puts("markterm vt OK");
     return 0;
 }

@@ -11,6 +11,10 @@ and 24-bit SGR attributes, cursor movement/save/restore, insert/delete of lines
 and characters, scroll regions, alternate screen, tab stops, bracketed paste,
 DSR/DA replies to the child, and 500 lines of scrollback.
 
+Rendering is differential: only changed cells are written (coalesced into runs),
+so an idle screen emits zero bytes and a moving `<mark>` costs a few bytes per
+frame at 40 fps instead of redrawing the whole grid.
+
 The PTY backend is `terminal_interceptor` (git submodule); markterm only adds
 the screen model, the marquee element and the renderer.
 

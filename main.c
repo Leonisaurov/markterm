@@ -72,7 +72,8 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
 static void draw(Vt* vt) {
     char* frame = vt_render(vt);
     if (frame != NULL) {
-        ti_write_all(STDOUT_FILENO, frame, strlen(frame));
+        size_t n = strlen(frame);
+        if (n > 0) ti_write_all(STDOUT_FILENO, frame, n);
         free(frame);
     }
 }
@@ -147,7 +148,6 @@ int main(int argc, char** argv) {
             if (ioctl(STDIN_FILENO, TIOCGWINSZ, &win) == 0) {
                 vt_resize(&vt, win.ws_row, win.ws_col);
                 ti_pty_resize(&pty, &win);
-                draw(&vt);
             }
         }
 
@@ -159,14 +159,13 @@ int main(int argc, char** argv) {
         fds[1].events = POLLIN;
         fds[1].revents = 0;
 
-        int ret = poll(fds, 2, 50);
+        int ret = poll(fds, 2, 25);
         if (ret == -1 && errno != EINTR) break;
 
         if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
             ssize_t n = read(pty.master, buffer, sizeof(buffer));
             if (n > 0) {
                 vt_feed(&vt, buffer, (size_t)n);
-                draw(&vt);
             } else if (n == 0 || (n < 0 && errno != EINTR)) {
                 break;
             }
@@ -175,14 +174,10 @@ int main(int argc, char** argv) {
         if (fds[1].revents & (POLLIN | POLLHUP | POLLERR)) {
             ssize_t n = read(STDIN_FILENO, buffer, sizeof(buffer));
             if (n > 0) {
-                bool scrolled = false;
-                int before_view = vt.view;
                 for (ssize_t i = 0; i < n; i++) {
                     process_input(&input, (unsigned char)buffer[i], &vt,
                                   forward, &forward_len);
                 }
-                scrolled = vt.view != before_view;
-                if (scrolled) draw(&vt);
                 if (forward_len > 0) {
                     ti_write_all(pty.master, forward, forward_len);
                     forward_len = 0;
@@ -192,9 +187,9 @@ int main(int argc, char** argv) {
             }
         }
 
-        // The marquee advances even while the child is silent.
+        // One render per iteration; vt_render emits only changed cells.
         vt_tick(&vt);
-        draw(&vt);
+        if (vt.dirty) draw(&vt);
 
         pid_t reaped = waitpid(pty.child, &status, WNOHANG);
         if (reaped == pty.child) {

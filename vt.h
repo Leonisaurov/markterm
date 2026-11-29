@@ -62,6 +62,14 @@ typedef struct {
     void (*reply)(const char* data, size_t len, void* ctx);
     void* reply_ctx;
 
+    /* Differential renderer state */
+    VtCell shadow[VT_MAX_ROWS][VT_MAX_COLS];
+    bool shadow_valid;
+    bool force_redraw;
+    bool cursor_visible_last;
+    int cursor_shown_x, cursor_shown_y;
+    bool dirty;
+
     /* Persistent parser state (sequences may be split across feed calls). */
     int state;
     char params[128];
