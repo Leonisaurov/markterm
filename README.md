@@ -124,7 +124,14 @@ $ python3 scripts/markterm-demo-form.py              # checkbox + select + slide
 $ python3 scripts/markterm-demo-dashboard.py         # tabs + tabla + barra + toast
 $ python3 scripts/markterm-demo-settings.py          # checkboxes encadenados + ajustes
 $ python3 scripts/markterm-demo-unfold.py            # botón crea details; el contenido baja/sube
+$ python3 scripts/markterm-demo-app.py               # markterm Studio: app con 3 paneles
 ```
+
+**markterm Studio** (`markterm-demo-app.py`) es una app completa hecha solo con
+elementos: pestañas que cambian de panel, checkboxes que actualizan un medidor,
+sliders, un `<select>`, un grupo de radio, tablas, badges, botones que encadenan
+acciones, diálogos, toasts, `<details>` y enlaces. Todo se gestiona dentro de
+markterm: ningún script se queda escuchando. Necesita ~30 filas de terminal.
 
 `<details>` es un bloque real: al desplegar inserta sus líneas justo debajo y
 desplaza todo lo posterior hacia abajo; al plegar lo deshace y todo vuelve

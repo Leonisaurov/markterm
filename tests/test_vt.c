@@ -700,7 +700,7 @@ static void test_new_elements(void) {
     vt = make_vt(10, 60);
     vt_feed(vt, "\x1b]9917;3;A|B;uno|dos;0\x07",
             strlen("\x1b]9917;3;A|B;uno|dos;0\x07"));
-    assert(vt_element_click(vt, 0, 5, 0));
+    assert(vt_element_click(vt, 0, 7, 0));
     assert(vt->marks[0].value == 1);
 
     vt = make_vt(10, 60);

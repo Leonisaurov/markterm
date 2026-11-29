@@ -14,12 +14,14 @@ BIN = ROOT / "markterm"
 ROWS, COLS = 24, 80
 
 
-def reconstruct(data):
-    """Minimal VT renderer: returns the 24 host rows after applying `data`."""
+def reconstruct(data, rows_count=None, cols_count=None):
+    """Minimal VT renderer: returns the host rows after applying `data`."""
     if isinstance(data, bytearray):
         data = bytes(data)
     text = data.decode("utf-8", errors="replace")
-    screen = [[" "] * COLS for _ in range(ROWS)]
+    rows_count = rows_count or ROWS
+    cols_count = cols_count or COLS
+    screen = [[" "] * cols_count for _ in range(rows_count)]
     r = c = 0
     i = 0
     while i < len(text):
@@ -37,13 +39,13 @@ def reconstruct(data):
             final = text[j]
             if final == "H":
                 parts = seq.split(";")
-                r = min(int(parts[0] or 1) - 1, ROWS - 1)
-                c = min(int(parts[1] or 1) - 1, COLS - 1) if len(parts) > 1 else 0
+                r = min(int(parts[0] or 1) - 1, rows_count - 1)
+                c = min(int(parts[1] or 1) - 1, cols_count - 1) if len(parts) > 1 else 0
             elif final == "J":
-                screen = [[" "] * COLS for _ in range(ROWS)]
+                screen = [[" "] * cols_count for _ in range(rows_count)]
             i = j + 1
             continue
-        if 0 <= r < ROWS and 0 <= c < COLS:
+        if 0 <= r < rows_count and 0 <= c < cols_count:
             screen[r][c] = text[i]
         c += 1
         i += 1
@@ -62,8 +64,13 @@ def last_cursor(data):
 
 
 class MarkTermTest(unittest.TestCase):
-    def spawn(self, args, events=True):
+    def spawn(self, args, events=True, rows=ROWS, cols=COLS):
         master, slave = pty.openpty()
+        import fcntl
+        import struct
+        import termios
+        fcntl.ioctl(slave, termios.TIOCSWINSZ,
+                    struct.pack("HHHH", rows, cols, 0, 0))
         env = os.environ.copy()
         if events:
             env["MARKTERM_EVENTS"] = "1"
@@ -899,6 +906,46 @@ class MarkTermTest(unittest.TestCase):
             self.assertTrue(any("╭" in row for row in after))
         finally:
             finish(master, proc)
+
+    def test_studio_app_switches_panels_and_drives_elements(self):
+        master, proc = self.spawn([], events=False, rows=40, cols=100)
+        out = bytearray()
+        try:
+            os.write(master, b"echo MARKTERM_READY\n")
+            deadline = time.monotonic() + 5
+            while "MARKTERM_READY" not in "\n".join(reconstruct(bytes(out), 40, 100)) and \
+                    time.monotonic() < deadline:
+                out.extend(self.drain(master, 0.2))
+            os.write(master, b"python3 scripts/markterm-demo-app.py\n")
+            out.extend(self.drain(master, 1.2))
+            rows = reconstruct(bytes(out), 40, 100)
+            self.assertTrue(any("Tareas" in r and "Ajustes" in r for r in rows))
+            self.assertTrue(any("[x] Instalar" in r for r in rows))
+            self.assertTrue(any("Progreso" in r for r in rows))
+
+            tabs = next(i for i, r in enumerate(rows)
+                        if "Tareas" in r and "Ajustes" in r)
+            # Panel Ajustes: columna ~13 de la fila de pestañas.
+            os.write(master, b"\x1b[<0;13;%dM" % (tabs + 1))
+            out.extend(self.drain(master, 0.6))
+            rows = reconstruct(bytes(out), 40, 100)
+            self.assertTrue(any("Volumen" in r for r in rows))
+            self.assertTrue(any("Tamano" in r for r in rows))
+            self.assertFalse(any("[x] Instalar" in r for r in rows))
+
+            # Panel Estado y botón Refrescar (encadena 3 meters + toast).
+            os.write(master, b"\x1b[<0;26;%dM" % (tabs + 1))
+            out.extend(self.drain(master, 0.6))
+            rows = reconstruct(bytes(out), 40, 100)
+            self.assertTrue(any("CPU" in r for r in rows))
+            refresh = next(i for i, r in enumerate(rows) if "[ Refrescar ]" in r)
+            os.write(master, b"\x1b[<0;1;%dM" % (refresh + 1))
+            out.extend(self.drain(master, 0.6))
+            self.assertTrue(b"\xe2\x95\xad" in bytes(out))  # toast
+        finally:
+            if proc.poll() is None:
+                proc.kill(); proc.wait()
+            os.close(master)
 
     def test_repeated_progress_id_creates_two_bars(self):
         master, proc = self.spawn([], events=False)

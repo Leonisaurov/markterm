@@ -65,6 +65,10 @@ static void append_cp(char** buf, size_t* len, size_t* cap, uint32_t cp) {
     append(buf, len, cap, encoded, n);
 }
 
+static bool group_visible(const Vt* vt, const VtMark* m) {
+    return m->group == 0 || m->group == vt->active_group;
+}
+
 static int line_id_at(Vt* vt, int r);
 static int decode_utf8(const char* text, uint32_t* out, int max);
 static VtMark* find_element(Vt* vt, int id);
@@ -152,6 +156,8 @@ void vt_init(Vt* vt, int rows, int cols) {
     vt->events_enabled = false;
     vt->next_auto_id = 100000;  /* lejos de los ids de usuario */
     vt->last_progress_id = 0;
+    vt->active_group = 1;  /* primer panel activo por defecto */
+    vt->reg_group = 0;
     for (int r = 0; r < VT_MAX_ROWS; r++) {
         for (int c = 0; c < VT_MAX_COLS; c++) clear_cell(&vt->cells[r][c]);
     }
@@ -386,6 +392,7 @@ static void set_mark(Vt* vt, const char* text) {
             memset(m, 0, sizeof(*m));
             m->row = vt->cy;
             m->line_id = vt->line_ids[vt->cy];
+            m->group = vt->reg_group;
             m->kind = EL_MARK;
             mark_dirty(vt, vt->cy);
             m->pos = 0;
@@ -411,6 +418,7 @@ static VtMark* alloc_element(Vt* vt, int kind, int id) {
             m->line_id = vt->line_ids[vt->cy];
             m->kind = kind;
             m->id = id;
+            m->group = vt->reg_group;
             m->value = 1;
             m->active = true;
             mark_dirty(vt, vt->cy);
@@ -970,6 +978,62 @@ static void finish_osc(Vt* vt) {
                 if (len > 0) vt->link_host_dirty = true;
             }
         }
+    } else if (strncmp(vt->osc, "9923;", 5) == 0) {
+        // radio: id;label1|label2|...;selected
+        char* f[5];
+        int n = osc_fields(vt->osc + 5, f, 5);
+        VtMark* m = find_element(vt, n > 1 ? atoi(f[0]) : 0);
+        if (m == NULL || m->kind != EL_RADIO)
+            m = alloc_element(vt, EL_RADIO, n > 1 ? atoi(f[0]) : 0);
+        if (m != NULL && n > 2) {
+            size_t len = strlen(f[1]);
+            if (len >= sizeof(m->body)) len = sizeof(m->body) - 1;
+            memcpy(m->body, f[1], len);
+            m->body[len] = '\0';
+            m->value = n > 3 ? atoi(f[2]) : 0;
+            if (m->value < 0) m->value = 0;
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strncmp(vt->osc, "9925;", 5) == 0) {
+        // badge: id;text;action
+        char* f[4];
+        int n = osc_fields(vt->osc + 5, f, 4);
+        VtMark* m = alloc_element(vt, EL_BADGE, n > 1 ? atoi(f[0]) : 0);
+        if (m != NULL && n > 1) {
+            set_element_text(m, f[1]);
+            if (n > 2) {
+                size_t len = strlen(f[2]);
+                if (len >= sizeof(m->body)) len = sizeof(m->body) - 1;
+                memcpy(m->body, f[2], len);
+                m->body[len] = '\0';
+            }
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strncmp(vt->osc, "9928;", 5) == 0) {
+        // meter: id;label;value;max (solo lectura)
+        char* f[5];
+        int n = osc_fields(vt->osc + 5, f, 5);
+        VtMark* m = find_element(vt, n > 1 ? atoi(f[0]) : 0);
+        if (m == NULL || m->kind != EL_METER)
+            m = alloc_element(vt, EL_METER, n > 1 ? atoi(f[0]) : 0);
+        if (m != NULL && n > 2) {
+            set_element_text(m, f[1]);
+            m->max = n > 3 ? atoi(f[3]) : 100;
+            if (m->max < 1) m->max = 100;
+            m->value = atoi(f[2]);
+            if (m->value < 0) m->value = 0;
+            if (m->value > m->max) m->value = m->max;
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strncmp(vt->osc, "9927;", 5) == 0) {
+        // Grupo/panel al que pertenecen los elementos registrados a continuación.
+        int g = atoi(vt->osc + 5);
+        if (g < 0) g = 0;
+        if (g > 100) g = 100;
+        vt->reg_group = g;
     } else if (strncmp(vt->osc, "9907;", 5) == 0 ||
                strncmp(vt->osc, "9922;", 5) == 0) {
         char* f[4];
@@ -1359,7 +1423,7 @@ void vt_tick(Vt* vt) {
     }
     for (int i = 0; i < VT_MAX_MARKS; i++) {
         VtMark* m = &vt->marks[i];
-        if (!m->active || m->kind != EL_MARK) continue;
+        if (!m->active || m->kind != EL_MARK || !group_visible(vt, m)) continue;
         // 40 ticks per second; move at cps cells/second without drift.
         m->accum += m->cps;
         if (m->accum >= 40) {
@@ -1502,7 +1566,37 @@ static void run_single_action(Vt* vt, char* action) {
 
     char* f[5];
     int n = split_fields(action, '|', f, 5);
-    if (strcmp(f[0], "progress") == 0 && n > 2) {
+    if (strcmp(f[0], "radio") == 0 && n > 2) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && m->kind == EL_RADIO) {
+            m->value = atoi(f[2]);
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strcmp(f[0], "meter") == 0 && n > 2) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && m->kind == EL_METER) {
+            m->value = atoi(f[2]);
+            if (m->value < 0) m->value = 0;
+            if (m->value > m->max) m->value = m->max;
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strcmp(f[0], "badge") == 0 && n > 2) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && m->kind == EL_BADGE) {
+            set_element_text(m, f[2]);
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strcmp(f[0], "group") == 0 && n > 1) {
+        int g = atoi(f[1]);
+        if (g < 0) g = 0;
+        if (g > 100) g = 100;
+        vt->active_group = g;
+        for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
+        vt->dirty = true;
+    } else if (strcmp(f[0], "progress") == 0 && n > 2) {
         // id 0 = la barra más cercana encima del botón que ejecuta la acción.
         // Así cada toolbar mueve su propia barra sin conocer el id asignado.
         int id = atoi(f[1]);
@@ -1782,6 +1876,9 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
             int len = (int)strlen(field) + 2;
             if (col >= start && col < start + len) {
                 m->value = i;
+                vt->active_group = i + 1;  // pestaña i → panel i+1
+                for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
+                vt->dirty = true;
                 run_action(vt, m->body);
                 char out[128];
                 snprintf(out, sizeof(out), "TAB %d: %d", m->id, i);
@@ -1790,9 +1887,51 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
                 vt->dirty = true;
                 return true;
             }
-            start += len + 2;  // field + '|' + space
+            start += len + 3;  // field + ' | ' separador
         }
         return false;
+    }
+    if (m->kind == EL_RADIO) {
+        int pos = 0;
+        char field[VT_MARK_TEXT];
+        for (int i = 0; pipe_field(m->body, i, field, sizeof(field)); i++) {
+            int len = (int)strlen(field) + 6;  // "(•) " + label + "  "
+            if (col >= pos && col < pos + len) {
+                m->value = i;
+                char out[128];
+                size_t n = (size_t)snprintf(out, sizeof(out), "RADIO %d: ", m->id);
+                size_t room = sizeof(out) - n - 1;
+                size_t len2 = strlen(field);
+                if (len2 > room) len2 = room;
+                memcpy(out + n, field, len2);
+                out[n + len2] = '\0';
+                show_event(vt, m->line_id, out, pos + len);
+                mark_dirty_for_line(vt, m->line_id);
+                vt->dirty = true;
+                return true;
+            }
+            pos += len + 2;
+        }
+        return false;
+    }
+    if (m->kind == EL_BADGE) {
+        run_action(vt, m->body);
+        char out[128];
+        size_t n = (size_t)snprintf(out, sizeof(out), "BADGE %d: ", m->id);
+        size_t room = sizeof(out) - n - 1;
+        size_t len = strlen(m->text);
+        if (len > room) len = room;
+        memcpy(out + n, m->text, len);
+        out[n + len] = '\0';
+        show_event(vt, m->line_id, out, (int)strlen(m->text) + 6);
+        return true;
+    }
+    if (m->kind == EL_METER) {
+        int pct = m->max > 0 ? m->value * 100 / m->max : 0;
+        char out[128];
+        snprintf(out, sizeof(out), "MEDIDOR %d: %d%%", m->id, pct);
+        show_event(vt, m->line_id, out, (int)strlen(m->text) + 24);
+        return true;
     }
     if (m->kind == EL_TABLE) {
         int rows = 1;
@@ -1902,7 +2041,7 @@ int vt_element_at(const Vt* vt, int row, int col) {
     // resolve in the same order.
     for (int i = VT_MAX_MARKS - 1; i >= 0; i--) {
         const VtMark* m = &vt->marks[i];
-        if (!m->active || m->line_id != line_id) continue;
+        if (!m->active || !group_visible(vt, m) || m->line_id != line_id) continue;
         int width = 0;
         if (m->kind == EL_LINK) width = m->len;
         else if (m->kind == EL_BUTTON) width = decode_utf8(m->text, NULL, 0) + 4;
@@ -1912,6 +2051,9 @@ int vt_element_at(const Vt* vt, int row, int col) {
         else if (m->kind == EL_TABS) width = vt->cols;
         else if (m->kind == EL_TABLE) width = vt->cols;
         else if (m->kind == EL_SELECT) width = decode_utf8(m->text, NULL, 0) + 32;
+        else if (m->kind == EL_RADIO) width = vt->cols;
+        else if (m->kind == EL_BADGE) width = decode_utf8(m->text, NULL, 0) + 6;
+        else if (m->kind == EL_METER) width = decode_utf8(m->text, NULL, 0) + 30;
         if (col < width) return i;
     }
     return -1;
@@ -2197,7 +2339,7 @@ static void build_toast(Vt* vt) {
     }
 }
 
-static VtCell rendered_cell(Vt* vt, int r, int c, uint16_t mark_mask) {
+static VtCell rendered_cell(Vt* vt, int r, int c, uint64_t mark_mask) {
     VtCell cell;
     VtCell* row = row_at(vt, r);
     if (row == NULL) clear_cell(&cell);
@@ -2232,11 +2374,12 @@ static VtCell rendered_cell(Vt* vt, int r, int c, uint16_t mark_mask) {
 
     // Non-VT elements follow their line_id, including into the scrollback.
     if (mark_mask == 0) return cell;
-    uint16_t mask = mark_mask;
+    uint64_t mask = mark_mask;
     while (mask != 0) {
-        int i = __builtin_ctz((unsigned)mask);
-        mask &= (uint16_t)(mask - 1);
+        int i = __builtin_ctzll(mask);
+        mask &= mask - 1;
         VtMark* m = &vt->marks[i];
+        if (!group_visible(vt, m)) continue;
 
         if (m->kind == EL_HR) {
             cell.cp = ' ';
@@ -2261,6 +2404,40 @@ static VtCell rendered_cell(Vt* vt, int r, int c, uint16_t mark_mask) {
 
         uint16_t style = VT_ATTR_DEF_FG | VT_ATTR_DEF_BG;
         uint32_t glyphs[VT_MARK_TEXT];
+        if (m->kind == EL_RADIO || m->kind == EL_BADGE || m->kind == EL_METER) {
+            char line[VT_MARK_TEXT];
+            size_t n = 0;
+            if (m->kind == EL_RADIO) {
+                char field[VT_MARK_TEXT];
+                for (int i = 0; pipe_field(m->body, i, field, sizeof(field)); i++) {
+                    buf_add(line, &n, sizeof(line), i == m->value ? "(•) " : "( ) ");
+                    buf_add(line, &n, sizeof(line), field);
+                    buf_add(line, &n, sizeof(line), "  ");
+                }
+            } else if (m->kind == EL_BADGE) {
+                buf_add(line, &n, sizeof(line), "⟦ ");
+                buf_add(line, &n, sizeof(line), m->text);
+                buf_add(line, &n, sizeof(line), " ⟧");
+            } else {
+                int width = vt->cols > 30 ? 12 : 6;
+                int pct = m->max > 0 ? m->value * 100 / m->max : 0;
+                int filled = pct * width / 100;
+                buf_add(line, &n, sizeof(line), m->text);
+                buf_add(line, &n, sizeof(line), " [");
+                for (int k = 0; k < width; k++)
+                    buf_ch(line, &n, sizeof(line), k < filled ? '=' : '.');
+                buf_ch(line, &n, sizeof(line), ']');
+                buf_num(line, &n, sizeof(line), pct);
+                buf_add(line, &n, sizeof(line), "%");
+            }
+            int count = decode_utf8(line, glyphs, VT_MARK_TEXT);
+            if (c >= count) continue;
+            cell.cp = glyphs[c];
+            style |= m->kind == EL_BADGE ? VT_ATTR_BOLD | VT_ATTR_REVERSE
+                                         : VT_ATTR_BOLD;
+            cell.attr = style;
+            continue;
+        }
         switch (m->kind) {
             case EL_MARK: {
                 int idx = c - m->pos;
@@ -2331,10 +2508,14 @@ static VtCell rendered_cell(Vt* vt, int r, int c, uint16_t mark_mask) {
                 size_t n = 0;
                 char field[VT_MARK_TEXT];
                 for (int i = 0; pipe_field(m->text, i, field, sizeof(field)); i++) {
+                    if (i > 0) {
+                        buf_ch(line, &n, sizeof(line), ' ');
+                        buf_ch(line, &n, sizeof(line), '|');
+                        buf_ch(line, &n, sizeof(line), ' ');
+                    }
                     buf_add(line, &n, sizeof(line), i == m->value ? "[" : " ");
                     buf_add(line, &n, sizeof(line), field);
                     buf_add(line, &n, sizeof(line), i == m->value ? "]" : " ");
-                    buf_ch(line, &n, sizeof(line), '|');
                 }
                 buf_ch(line, &n, sizeof(line), ' ');
                 if (pipe_field(m->body, m->value, field, sizeof(field)))
@@ -2428,14 +2609,14 @@ char* vt_render(Vt* vt) {
 
     // Precompute rows that can be overlaid, so the hot per-cell loop never
     // scans the mark table when no mark is on that row.
-    uint16_t mark_mask[VT_MAX_ROWS];
+    uint64_t mark_mask[VT_MAX_ROWS];
     memset(mark_mask, 0, sizeof(mark_mask));
     for (int i = 0; i < VT_MAX_MARKS; i++) {
-        if (!vt->marks[i].active) continue;
+        if (!vt->marks[i].active || !group_visible(vt, &vt->marks[i])) continue;
         int id = vt->marks[i].line_id;
         for (int r = 0; r < vt->rows; r++) {
             if (line_id_at(vt, r) == id) {
-                mark_mask[r] |= (uint16_t)(1u << i);
+                mark_mask[r] |= (uint64_t)1 << i;
                 break;
             }
         }

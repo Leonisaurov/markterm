@@ -23,6 +23,10 @@ Estado: **todos implementados** (ronda `ebfdeb0` + commit de elementos). `✓` =
 | `<toast>` | `OSC 9918;<id>;<text>;<ticks> BEL` | notificación flotante abajo a la derecha | se autocierra al caducar (`vt_tick`) | implementado |
 | `<table>` | `OSC 9919;<id>;<header>;<row>… BEL` | cabecera y filas en una línea | clic selecciona la fila siguiente | implementado |
 | `<slider>` | `OSC 9920;<id>;<label>;<value>;<max> BEL` | barra con valor y etiqueta | clic en la barra ajusta y ejecuta acción | implementado |
+| `<radio>` | `OSC 9923;<id>;<op1\|op2…>;<index> BEL` | grupo de opciones mutuamente excluyentes en línea | clic selecciona una | implementado |
+| `<badge>` | `OSC 9925;<id>;<texto>;<action> BEL` | etiqueta resaltada | clic ejecuta acción | implementado |
+| `<meter>` | `OSC 9928;<id>;<label>;<value>;<max> BEL` | medidor segmentado de solo lectura | clic muestra el valor | implementado |
+| panel | `OSC 9927;<grupo> BEL` + acción `group\|<n>` | agrupa elementos en paneles; grupo 0 siempre visible | las pestañas cambian de panel | implementado |
 
 ## Reglas para cualquier elemento nuevo
 

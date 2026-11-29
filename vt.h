@@ -9,7 +9,7 @@
 #define VT_MAX_ROWS 200
 #define VT_SCROLLBACK 500
 #define VT_MARK_TEXT 512
-#define VT_MAX_MARKS 16
+#define VT_MAX_MARKS 64
 
 #define VT_ATTR_BOLD    (1u << 0)
 #define VT_ATTR_FAINT   (1u << 1)
@@ -52,6 +52,9 @@ typedef enum {
     EL_TOAST,
     EL_TABLE,
     EL_SLIDER,
+    EL_RADIO,
+    EL_BADGE,
+    EL_METER,
 } VtElementKind;
 
 typedef struct {
@@ -66,6 +69,7 @@ typedef struct {
     int cps;      /* cells per second */
     int accum;    /* tick accumulator, 40 ticks per second */
     int len;
+    int group;    /* panel al que pertenece (0 = siempre visible) */
     char text[VT_MARK_TEXT];
     char url[VT_MARK_TEXT];
     char body[VT_MARK_TEXT];
@@ -132,6 +136,8 @@ typedef struct {
     int ticks;
     int next_auto_id;   /* ids únicos para elementos creados por markterm */
     int last_progress_id;  /* barra creada más recientemente (id 0 en acciones) */
+    int active_group;   /* panel visible: 0 = todos */
+    int reg_group;      /* grupo asignado a los elementos que se registren */
     int action_row;     /* fila del elemento que originó la acción */
     int toast_id;
     int toast_top, toast_left, toast_w, toast_h;
