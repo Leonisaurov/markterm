@@ -1466,7 +1466,12 @@ static void run_single_action(Vt* vt, char* action) {
         // El elemento se crea aquí mismo: abre hueco y baja lo que sigue.
         int at = vt->action_row > 0 ? vt->action_row : vt->cy;
         if (at < 0 || at >= vt->rows) at = vt->cy;
-        if (at + 1 >= vt->rows) at = vt->rows - 2;
+        if (at + 1 >= vt->rows) {
+            // La última fila no tiene sitio debajo: desplaza primero la
+            // pantalla para conservar el botón como línea visible/histórica.
+            scroll_region(vt, 1, true);
+            at = vt->rows - 2;
+        }
         int inserted = insert_blank_lines(vt, at, 1);
         VtMark* m = alloc_element(vt, EL_DETAILS, atoi(f[1]));
         if (m == NULL) return;

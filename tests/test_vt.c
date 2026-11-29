@@ -808,6 +808,13 @@ static void test_details_at_bottom(void) {
     assert(d != NULL);
     assert(d->row >= 0 && d->row < vt->rows);
     assert(vt_element_at(vt, d->row, 0) >= 0);
+    // El botón de la última fila no queda huérfano: sigue alcanzable.
+    bool button_alive = false;
+    for (int r = 0; r < vt->rows; r++) {
+        int i = vt_element_at(vt, r, 0);
+        if (i >= 0 && vt->marks[i].kind == EL_BUTTON) button_alive = true;
+    }
+    assert(button_alive);
     assert(vt_element_click(vt, d->row, 0, 0));   // desplegar
     assert(d->value == 1 && d->max > 0);
     assert(vt_element_click(vt, d->row, 0, 0));  // plegar

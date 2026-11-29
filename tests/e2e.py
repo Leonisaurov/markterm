@@ -705,7 +705,10 @@ class MarkTermTest(unittest.TestCase):
         def session():
             master, proc = self.spawn(["bash", "--norc", "-i"])
             out = bytearray()
-            self.drain(master, 0.8)
+            deadline = time.monotonic() + 5
+            while not any("bash-" in row for row in reconstruct(bytes(out))) and \
+                    time.monotonic() < deadline:
+                out.extend(self.drain(master, 0.2))
 
             def run(command, wait=0.8):
                 os.write(master, (command + "\n").encode())
