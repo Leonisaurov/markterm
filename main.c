@@ -55,6 +55,8 @@ static void forward_mouse(Vt* vt, const char* seq, size_t len, int force_button,
     int button = 0, col = 0, row = 0;
     sscanf(seq + 3, "%d;%d;%d", &button, &col, &row);
     if (force_button >= 0) button = force_button;
+    if (col > 222) col = 222;
+    if (row > 222) row = 222;
     char x10[6] = {27, '[', 'M', (char)(button + 32),
                    (char)(col + 32), (char)(row + 32)};
     forward_to_child(forward, forward_len, x10, sizeof(x10));
@@ -294,7 +296,7 @@ int main(int argc, char** argv) {
                 if (vt_take_clipboard(&vt, clip, sizeof(clip))) {
                     char clip_buf[320];
                     int len = snprintf(clip_buf, sizeof(clip_buf),
-                                       "\x1b]52;c;%s\x07", clip);
+                                       "\x1b]52;%s;%s\x07", vt.clipboard_sel, clip);
                     if (len > 0) {
                         ti_write_all(STDOUT_FILENO, clip_buf, (size_t)len);
                     }

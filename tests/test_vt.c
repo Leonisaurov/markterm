@@ -433,7 +433,16 @@ static void test_new_parity_gaps(void) {
 static void test_parity_round3(void) {
     Vt* vt = make_vt(4, 20);
     vt_feed(vt, "\x1b[$q", 4);
-    assert(strcmp(reply_buffer, "\x1b[0$q") == 0);
+    assert(strcmp(reply_buffer, "\x1b[0;0$y") == 0);
+    reply_buffer[0] = '\0';
+    vt_feed(vt, "\x1b[10$q", strlen("\x1b[10$q"));
+    assert(strcmp(reply_buffer, "\x1b[1;0$y") == 0);
+    reply_buffer[0] = '\0';
+    vt_feed(vt, "\x1b[r$q", 5);
+    assert(strcmp(reply_buffer, "\x1b[0;2$y") == 0);
+    reply_buffer[0] = '\0';
+    vt_feed(vt, "\x1b[\"p$q", strlen("\x1b[\"p$q"));
+    assert(strcmp(reply_buffer, "\x1b[61;0$y") == 0);
     vt_feed(vt, "\x1b[?2004$p", strlen("\x1b[?2004$p"));
     assert(strstr(reply_buffer, "\x1b[?2004;") != NULL);
 

@@ -432,7 +432,7 @@ static void csi(Vt* vt, const char* params, char final) {
     if (params[0] == '<' && final == 'm') return;  // mouse release, bridge handles it
     if (params[0] == '>' && final == 'm') {        // modifyOtherKeys
         int level = 0;
-        sscanf(params + 1, "%*d;%d", &level);
+        sscanf(params + 1, "%*d;%d", &level);  // CSI > 4 ; Pm m
         vt->modify_other_keys = level;
         return;
     }
@@ -615,9 +615,26 @@ static void csi(Vt* vt, const char* params, char final) {
             reply(vt, private_mode ? "\x1b[?1;2c" : "\x1b[?62;1;2c",
                   private_mode ? 6 : 10);
             break;
-        case 'q':
-            if (strchr(params, '$') != NULL) reply(vt, "\x1b[0$q", 5);
+        case 'q': {
+            // DECRQSS -> DECRPM: CSI Ps;Ps$y (setting;validity).
+            const char* dollar = strchr(params, '$');
+            if (dollar == NULL) break;
+            char query[32];
+            size_t qlen = (size_t)(dollar - params);
+            if (qlen >= sizeof(query)) qlen = sizeof(query) - 1;
+            memcpy(query, params, qlen);
+            query[qlen] = '\0';
+            const char* answer;
+            if (qlen == 0 || strcmp(query, "0") == 0) answer = "\x1b[0;0$y";
+            else if (strstr(query, "10") != NULL || strchr(query, 'q') != NULL)
+                answer = "\x1b[1;0$y";  // DECSCUSR
+            else if (strchr(query, 'r') != NULL) answer = "\x1b[0;2$y";  // DECSLRM
+            else if (strchr(query, 'm') != NULL) answer = "\x1b[0;0$y";  // SGR
+            else if (strchr(query, '"') != NULL) answer = "\x1b[61;0$y"; // DECSCL
+            else answer = "\x1b[0;2$y";
+            reply(vt, answer, strlen(answer));
             break;
+        }
         case 'I': vt->focused = true; break;
         case 'O': vt->focused = false; break;
         case 'g':
@@ -730,6 +747,10 @@ static void finish_osc(Vt* vt) {
         clear_marks(vt);
     } else if (strncmp(vt->osc, "52;", 3) == 0) {
         const char* value = strchr(vt->osc + 3, ';');
+        size_t sel_len = value != NULL ? (size_t)(value - (vt->osc + 3)) : 0;
+        if (sel_len >= sizeof(vt->clipboard_sel)) sel_len = sizeof(vt->clipboard_sel) - 1;
+        memcpy(vt->clipboard_sel, vt->osc + 3, sel_len);
+        vt->clipboard_sel[sel_len] = '\0';
         value = value != NULL ? value + 1 : vt->osc + 3;
         size_t n = strlen(value);
         if (n >= sizeof(vt->clipboard)) n = sizeof(vt->clipboard) - 1;
@@ -792,8 +813,14 @@ void vt_feed(Vt* vt, const char* data, size_t len) {
             case S_CHARSET:
                 vt->state = S_GROUND;  // consume the charset designator
                 break;
-            case S_CSI:
-                if (ch >= 0x40 && ch <= 0x7e) {
+            case S_CSI: {
+                // DECRQSS queries may carry alphabetic/intermediate Ps before
+                // '$' (e.g. CSI r$q); don't close the sequence on that letter.
+                bool query_param = ((ch >= 'a' && ch <= 'z') ||
+                                    (ch >= 'A' && ch <= 'Z') || ch == ' ' ||
+                                    ch == '"') &&
+                                   i + 1 < len && data[i + 1] == '$';
+                if (ch >= 0x40 && ch <= 0x7e && !query_param) {
                     vt->params[vt->plen] = '\0';
                     csi(vt, vt->params, (char)ch);
                     vt->state = S_GROUND;
@@ -801,6 +828,7 @@ void vt_feed(Vt* vt, const char* data, size_t len) {
                     vt->params[vt->plen++] = (char)ch;
                 }
                 break;
+            }
             case S_OSC:
                 if (ch == 7) finish_osc(vt);
                 else if (ch == 27) vt->state = S_OSC_ESC;

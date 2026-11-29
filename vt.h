@@ -73,6 +73,7 @@ typedef struct {
     int modify_other_keys;
     bool focused;
     char clipboard[256];
+    char clipboard_sel[8];
     bool clipboard_dirty;
     char hyperlink[256];
     uint32_t last_cp;
