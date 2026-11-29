@@ -750,9 +750,9 @@ static void test_new_elements(void) {
     int toast_row = vt_cursor_y(vt);
     vt_feed(vt, "\x1b]9918;6;Aviso;400\x07",
             strlen("\x1b]9918;6;Aviso;400\x07"));
-    free(vt_render(vt));
-    assert(vt->toast_h > 0);
-    assert(vt_element_click(vt, toast_row, vt->toast_left, 0));
+    // Sin render previo: la geometría se calcula al vuelo.
+    assert(vt->toast_h == 0);
+    assert(vt_element_click(vt, toast_row, 55, 0));
     assert(vt->marks[0].value == 1);  // botón intacto
 
     vt = make_vt(10, 60);

@@ -1789,16 +1789,51 @@ static void dirty_modal_rows(Vt* vt) {
     vt->dirty = true;
 }
 
+// Geometría derivada del estado, no del último render: un clic puede llegar
+// en la misma iteración en que se recibió el OSC, antes de dibujar la caja.
+static void modal_geometry(Vt* vt, int* top, int* left, int* w, int* h) {
+    int width = vt->cols - 10;
+    if (width > 60) width = 60;
+    if (width < 12) width = vt->cols;
+    if (width < 4 || width > VT_MAX_COLS) { *h = 0; return; }
+    int height = vt->modal_kind == EL_DIALOG ? 5 : 3;
+    if (vt->modal_kind == EL_SELECT) {
+        VtMark* sel = find_element(vt, vt->modal_id);
+        int opts = 0;
+        char fld[VT_MARK_TEXT];
+        if (sel != NULL) {
+            while (pipe_field(sel->body, opts, fld, sizeof(fld))) opts++;
+        }
+        height = 2 + opts;
+        if (height < 3) height = 3;
+    }
+    if (height > 6) height = 6;
+    int t = (vt->rows - height) / 2;
+    if (t < 0) t = 0;
+    *top = t;
+    *left = (vt->cols - width) / 2;
+    *w = width;
+    *h = height;
+}
+
 static bool in_modal(Vt* vt, int r, int c) {
-    return vt->modal_h > 0 && r >= vt->modal_top &&
-           r < vt->modal_top + vt->modal_h && c >= vt->modal_left &&
-           c < vt->modal_left + vt->modal_w;
+    if (!vt->modal_active) return false;
+    int top, left, w, h;
+    modal_geometry(vt, &top, &left, &w, &h);
+    return h > 0 && r >= top && r < top + h && c >= left && c < left + w;
 }
 
 static bool in_toast(Vt* vt, int r, int c) {
-    return vt->toast_h > 0 && r >= vt->toast_top &&
-           r < vt->toast_top + vt->toast_h && c >= vt->toast_left &&
-           c < vt->toast_left + vt->toast_w;
+    VtMark* m = find_element(vt, vt->toast_id);
+    if (m == NULL || !m->active || vt->ticks > m->expiry) return false;
+    int w = (int)strlen(m->text) + 4;
+    if (w < 12) w = 12;
+    if (w > vt->cols - 2) w = vt->cols - 2;
+    if (w < 6) return false;
+    int h = 3;
+    int left = vt->cols - w - 1;
+    int top = vt->rows > h ? vt->rows - h - 1 : 0;
+    return r >= top && r < top + h && c >= left && c < left + w;
 }
 
 // Un clic sobre una capa flotante se consume: no debe activar el elemento
@@ -1827,30 +1862,15 @@ static void build_modal(Vt* vt) {
     vt->modal_h = 0;
     if (!vt->modal_active) return;
 
-    int w = vt->cols - 10;
-    if (w > 60) w = 60;
-    if (w < 12) w = vt->cols;
-    if (w < 4 || w > VT_MAX_COLS) return;
-    int h = vt->modal_kind == EL_DIALOG ? 5 : 3;
-    if (vt->modal_kind == EL_SELECT) {
-        VtMark* sel = find_element(vt, vt->modal_id);
-        int opts = 0;
-        char fld[VT_MARK_TEXT];
-        if (sel != NULL) {
-            while (pipe_field(sel->body, opts, fld, sizeof(fld))) opts++;
-        }
-        h = 2 + opts;
-        if (h > 6) h = 6;
-        if (h < 3) h = 3;
-    }
-    if (h > 6) h = 6;
+    int top, left, w, h;
+    modal_geometry(vt, &top, &left, &w, &h);
+    if (h == 0) return;
 
     vt->modal_w = w;
     vt->modal_h = h;
-    vt->modal_left = (vt->cols - w) / 2;
-    vt->modal_top = (vt->rows - h) / 2;
-    if (vt->modal_top < 0) vt->modal_top = 0;
-    vt->modal_painted_top = vt->modal_top;
+    vt->modal_left = left;
+    vt->modal_top = top;
+    vt->modal_painted_top = top;
     vt->modal_painted_h = h;
 
     uint16_t border_attr = VT_ATTR_DEF_FG | VT_ATTR_DEF_BG | VT_ATTR_BOLD;
