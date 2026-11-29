@@ -1,0 +1,3 @@
+[submodule "vendor/terminal_interceptor"]
+	path = vendor/terminal_interceptor
+	url = https://github.com/Leonisaurov/terminal_interceptor.git

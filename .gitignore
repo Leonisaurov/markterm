@@ -1,0 +1,5 @@
+*.o
+*.a
+markterm
+tests/test_vt
+__pycache__/

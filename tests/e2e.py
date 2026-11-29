@@ -1,0 +1,45 @@
+"""End-to-end smoke test: the private OSC <mark> sequence reaches the renderer."""
+
+import os
+import pathlib
+import pty
+import select
+import subprocess
+import time
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+BIN = ROOT / "markterm"
+
+
+class MarkTermTest(unittest.TestCase):
+    def test_mark_sequence_is_rendered(self):
+        master, slave = pty.openpty()
+        proc = subprocess.Popen(
+            [str(BIN), "sh", "-c", 'printf "\\033]9901;MARK\\007"; sleep 0.3'],
+            stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+        )
+        os.close(slave)
+        output = bytearray()
+        try:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                ready, _, _ = select.select([master], [], [], 0.1)
+                if ready:
+                    try:
+                        output.extend(os.read(master, 65536))
+                    except OSError:
+                        break
+                if proc.poll() is not None:
+                    break
+            self.assertEqual(proc.wait(timeout=5), 0)
+            self.assertIn(b"MARK", bytes(output))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
+
+if __name__ == "__main__":
+    unittest.main()
