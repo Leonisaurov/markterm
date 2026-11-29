@@ -769,6 +769,29 @@ static void test_new_elements(void) {
     puts("new elements OK");
 }
 
+static void test_details_in_scrollback(void) {
+    Vt* vt = make_vt(8, 40);
+    vt_feed(vt, "\x1b]9913;3;V;u~w\x07", strlen("\x1b]9913;3;V;u~w\x07"));
+    vt_feed(vt, "\n\n\n\n\n", 5);
+    vt->view = 2;
+    int vrow = -1;
+    for (int r = 0; r < 8; r++) {
+        int i = vt_element_at(vt, r, 0);
+        if (i >= 0 && vt->marks[i].kind == EL_DETAILS) { vrow = r; break; }
+    }
+    assert(vrow >= 0);
+    assert(vt_element_click(vt, vrow, 0, 0));
+    assert(vt->view == 0);
+    VtMark* d = &vt->marks[0];
+    assert(d->value == 1 && d->max == 2);
+    vt->force_redraw = true;
+    char* frame = vt_render(vt);
+    assert(strstr(frame, "u") != NULL);
+    assert(strstr(frame, "w") != NULL);
+    free(frame);
+    puts("details in scrollback OK");
+}
+
 static void test_details_at_bottom(void) {
     Vt* vt = make_vt(24, 60);
     vt_feed(vt, "\x1b[24;1H", strlen("\x1b[24;1H"));
@@ -918,6 +941,7 @@ int main(void) {
     test_events_off_by_default();
     test_modal_action_keeps_cursor_row();
     test_details_at_bottom();
+    test_details_in_scrollback();
     test_new_elements();
     test_action_chains();
     test_floating_modal_cleanup();

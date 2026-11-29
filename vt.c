@@ -1627,6 +1627,13 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
         return true;
     }
     if (m->kind == EL_DETAILS) {
+        // La fila debe resolverse en la vista en vivo: con scrollback activo
+        // `row` sería una coordenada de vista, no una fila física.
+        if (vt->view != 0) {
+            vt->view = 0;
+            for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
+            vt->dirty = true;
+        }
         int row = -1;
         for (int r = 0; r < vt->rows; r++) {
             if (line_id_at(vt, r) == m->line_id) { row = r; break; }
