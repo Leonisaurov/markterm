@@ -23,6 +23,17 @@ def require_markterm():
     raise SystemExit(2)
 
 
+def daemonize():
+    """El padre termina y el hijo sigue escuchando eventos en segundo plano.
+
+    Solo tiene sentido ejecutar el script desde la shell de markterm: si el
+    script es el comando envuelto, markterm termina cuando termina el hijo
+    directo.
+    """
+    if os.fork() > 0:
+        os._exit(0)
+
+
 def emit(payload):
     os.write(1, b"\x1b]" + payload.encode("utf-8") + b"\x07")
 

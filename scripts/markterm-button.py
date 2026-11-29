@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""Crea un botón y ejecuta una acción al hacer clic."""
+"""Registra un botón y termina; markterm muestra la acción al hacer clic."""
 import sys
 
-from markterm_osc import emit, listen, read_reply, require_markterm
+from markterm_osc import emit, read_reply, require_markterm
 
 require_markterm()
-if len(sys.argv) < 3:
-    raise SystemExit("uso: markterm-button.py <id> <etiqueta> [accion]")
-bid, label = sys.argv[1], sys.argv[2]
-action = " ".join(sys.argv[3:]) or "sin accion"
-emit("9908;%s;%s" % (bid, label))
-reply = read_reply(60)
-print("EVENTO: %s" % reply, flush=True)
-print("ACCION: %s" % action, flush=True)
-try:
-    listen("mas clics en <%s>" % label, "9910;%s;click" % bid)
-except KeyboardInterrupt:
-    pass
+listen = "--listen" in sys.argv
+args = [a for a in sys.argv[1:] if a != "--listen"]
+if len(args) < 3:
+    raise SystemExit("uso: markterm-button.py [--listen] <id> <etiqueta> [accion]")
+
+bid, label = args[0], args[1]
+action = " ".join(args[2:]) or "click"
+emit("9908;%s;%s;%s" % (bid, label, action))
+print("Botón listo: %s (clic = %s)" % (label, action), flush=True)
+
+if listen:
+    reply = read_reply(30)
+    print("EVENTO: %s" % (reply or "sin clic"), flush=True)

@@ -836,7 +836,15 @@ static void finish_osc(Vt* vt) {
         char* f[4];
         int n = osc_fields(vt->osc + 5, f, 4);
         VtMark* m = alloc_element(vt, EL_BUTTON, n > 1 ? atoi(f[0]) : 0);
-        if (m != NULL && n > 1) set_element_text(m, f[1]);
+        if (m != NULL && n > 1) {
+            set_element_text(m, f[1]);
+            if (n > 2) {
+                size_t len = strlen(f[2]);
+                if (len >= sizeof(m->body)) len = sizeof(m->body) - 1;
+                memcpy(m->body, f[2], len);
+                m->body[len] = '\0';
+            }
+        }
     } else if (strncmp(vt->osc, "9909;", 5) == 0) {
         char* f[4];
         int n = osc_fields(vt->osc + 5, f, 4);
@@ -1095,6 +1103,19 @@ bool vt_take_clipboard(Vt* vt, char* out, size_t cap) {
     return true;
 }
 
+static void show_event(Vt* vt, const char* text) {
+    int row = vt->rows - 1;
+    VtCell* cells = vt->in_alt ? vt->alt[row] : vt->cells[row];
+    for (int c = 0; c < vt->cols; c++) clear_cell(&cells[c]);
+    for (int c = 0; text[c] != '\0' && c < vt->cols; c++) {
+        blank_cell(vt, &cells[c]);
+        cells[c].cp = (unsigned char)text[c];
+        cells[c].attr |= VT_ATTR_BOLD;
+    }
+    mark_dirty(vt, row);
+    vt->dirty = true;
+}
+
 bool vt_element_click(Vt* vt, int row, int col, int button) {
     if (button != 0) return false;
     int idx = vt_element_at(vt, row, col);
@@ -1104,18 +1125,27 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
     if (m->kind == EL_LINK) {
         char out[VT_MARK_TEXT + 32];
         int n = snprintf(out, sizeof(out), "\x1b]9905;%s\x07", m->url);
-        if (n > 0) reply(vt, out, (size_t)n);  // URL to child for clipboard use
+        if (n > 0) reply(vt, out, (size_t)n);
+        snprintf(out, sizeof(out), "ENLACE: %s", m->url);
+        show_event(vt, out);
         return true;
     }
     if (m->kind == EL_BUTTON) {
         if (!m->value) return false;
-        char out[64];
+        char out[VT_MARK_TEXT + 64];
         int n = snprintf(out, sizeof(out), "\x1b]9910;%d;click\x07", m->id);
         if (n > 0) reply(vt, out, (size_t)n);
+        snprintf(out, sizeof(out), "BOTON %d: %s", m->id,
+                 m->body[0] ? m->body : "click");
+        show_event(vt, out);
         return true;
     }
     if (m->kind == EL_DETAILS) {
         m->value = m->value ? 0 : 1;
+        char out[128];
+        snprintf(out, sizeof(out), "DETALLES %d: %s", m->id,
+                 m->value ? "expandido" : "plegado");
+        show_event(vt, out);
         mark_dirty_for_line(vt, m->line_id);
         vt->dirty = true;
         return true;
@@ -1147,6 +1177,10 @@ void vt_modal_feed(Vt* vt, unsigned char c) {
                          vt->modal_kind == EL_INPUT ? 9911 : 9912,
                          vt->modal_id, vt->modal_value);
         if (n > 0) reply(vt, out, (size_t)n);
+        snprintf(out, sizeof(out), "%s %s: %s",
+                 vt->modal_kind == EL_INPUT ? "INPUT" : "DIALOGO",
+                 "valor", vt->modal_value);
+        show_event(vt, out);
         vt->modal_active = false;
         return;
     }

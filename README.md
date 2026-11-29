@@ -50,6 +50,17 @@ fuera de él terminan con un mensaje explicativo.
 ./markterm python3 scripts/markterm-progress-set.py 1 90
 ./markterm python3 scripts/markterm-button.py 9 Pulsar "HECHO"
 ./markterm python3 scripts/markterm-details.py 3 Resumen "cuerpo"
+```
+
+Por defecto solo **registran** el elemento y terminan: el elemento sigue vivo
+en markterm (como un componente HTML), y markterm muestra los eventos en la
+última línea (`BOTON 9: ...`, `ENLACE: ...`, `INPUT: ...`). Para que un script
+también lea la respuesta OSC por sí mismo, añade `--listen` a
+`markterm-button.py`, `markterm-link.py`, `markterm-input.py` o
+`markterm-dialog.py`:
+
+```sh
+
 ./markterm python3 scripts/markterm-input.py 5 "Nombre:"
 ./markterm python3 scripts/markterm-dialog.py 6 "¿Continuar?"
 ```

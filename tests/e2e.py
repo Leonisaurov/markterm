@@ -426,15 +426,15 @@ class MarkTermTest(unittest.TestCase):
 
     def test_element_scripts(self):
         master, proc = self.spawn(
-            ["python3", str(ROOT / "scripts" / "markterm-button.py"),
-             "9", "Pulsar", "HECHO"]
+            ["sh", "-c",
+             "python3 scripts/markterm-button.py 9 Pulsar HECHO; sleep 5"]
         )
         try:
-            self.drain(master, 0.5)
+            self.drain(master, 0.7)
             os.write(master, b"\x1b[<0;1;1M")
             out = self.drain(master, 0.5)
             rows = reconstruct(out)
-            self.assertTrue(any("ACCION: HECHO" in row for row in rows))
+            self.assertTrue(any("BOTON 9: HECHO" in row for row in rows))
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -442,10 +442,10 @@ class MarkTermTest(unittest.TestCase):
             os.close(master)
 
         master, proc = self.spawn(
-            ["python3", str(ROOT / "scripts" / "markterm-input.py"), "5", "Nombre:"]
+            ["sh", "-c", "python3 scripts/markterm-input.py 5 Nombre:; sleep 5"]
         )
         try:
-            self.drain(master, 0.5)
+            self.drain(master, 0.7)
             os.write(master, b"ANA\r")
             out = self.drain(master, 0.5)
             rows = reconstruct(out)
@@ -466,6 +466,19 @@ class MarkTermTest(unittest.TestCase):
             rows = reconstruct(out)
             self.assertTrue(any("90%" in row for row in rows))
             self.assertFalse(any("10%" in row for row in rows))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
+        master, proc = self.spawn(
+            ["python3", str(ROOT / "scripts" / "markterm-details.py"),
+             "3", "Resumen", "cuerpo"]
+        )
+        try:
+            self.drain(master, 0.6)
+            self.assertEqual(proc.wait(timeout=3), 0)
         finally:
             if proc.poll() is None:
                 proc.kill()

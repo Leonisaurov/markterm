@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
-"""Crea un enlace y muestra los clics que recibe."""
+"""Registra un enlace y termina; markterm muestra la URL al hacer clic."""
 import sys
 
-from markterm_osc import emit, listen, require_markterm
+from markterm_osc import emit, read_reply, require_markterm
 
 require_markterm()
-if len(sys.argv) < 3:
-    raise SystemExit("uso: markterm-link.py <url> <etiqueta>")
-url, label = sys.argv[1], " ".join(sys.argv[2:])
+listen = "--listen" in sys.argv
+args = [a for a in sys.argv[1:] if a != "--listen"]
+if len(args) < 2:
+    raise SystemExit("uso: markterm-link.py [--listen] <url> <etiqueta>")
+
+url, label = args[0], " ".join(args[1:])
 emit("9905;%s;%s" % (url, label))
-listen("clics en <%s>" % label, "9905;")
+print("Enlace listo: %s" % label, flush=True)
+
+if listen:
+    reply = read_reply(30)
+    print("EVENTO: %s" % (reply or "sin clic"), flush=True)
