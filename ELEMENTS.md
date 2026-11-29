@@ -4,6 +4,8 @@ Todos los elementos se registran con una secuencia OSC privada y se renderizan
 como overlay anclado a un `line_id` estable. Ninguno modifica el modelo VT
 subyacente; el terminal anfitrión sigue viendo ANSI corriente.
 
+Estado: **todos implementados** (ronda `ebfdeb0` + commit de elementos). `✓` = implementado y cubierto por tests unitarios y E2E.
+
 | Elemento | Escape | Semántica | Interacción | Prioridad |
 |---|---|---|---|---|
 | `<mark>` | `OSC 9901;<texto> BEL` | texto que se desplaza y reaparece | salida pura | implementado |
@@ -14,7 +16,7 @@ subyacente; el terminal anfitrión sigue viendo ANSI corriente.
 | `<progress>` | `OSC 9907;<id>;<0..100> BEL` | barra reutilizando `VtMark` | salida pura, riesgo cero | 2 |
 | `<button>` | `OSC 9908;<id>;<label> BEL`, `OSC 9909;<id>;<0/1> BEL` | región clicable; enable/disable | clic → `OSC 9910;<id>;click BEL` al hijo; **solo ratón**, Enter sigue a la shell | 3 |
 | `<details>` | `OSC 9913;<id>;<summary> BEL` | bloque plegable con `SGR 9906;<id>;<0/1>` | salida pura, coste medio | 4 |
-| `<input>` / `<dialog>` | `OSC 9911/9912;<id>;<prompt> BEL` | modal que captura entrada hasta CR/ESC | **diferir**: rompe `read -e` e historial salvo protocolo negociado `OSC 9914;<id>;begin/end` + timeout | 5 |
+| `<input>` / `<dialog>` | `OSC 9911/9912;<id>;<prompt> BEL` | modal que captura entrada hasta CR (envía `OSC 9911/9912;<id>;<valor>` al hijo) o ESC (cancela) | protocolo explícito `OSC 9914;<id>;begin/end` para abrir/cerrar; implementado | 5 |
 
 ## Reglas para cualquier elemento nuevo
 

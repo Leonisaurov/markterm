@@ -36,17 +36,33 @@ typedef struct {
     uint16_t attr;
 } VtCell;
 
+typedef enum {
+    EL_NONE = 0,
+    EL_MARK,
+    EL_HR,
+    EL_LINK,
+    EL_PROGRESS,
+    EL_BUTTON,
+    EL_DETAILS,
+    EL_INPUT,
+    EL_DIALOG,
+} VtElementKind;
+
 typedef struct {
     int row;      /* last screen row, informational */
     int line_id;  /* stable line identity, survives scrolling */
+    int kind;     /* VtElementKind */
+    int id;
+    int value;    /* progress %, enabled, expanded */
     int pos;
     int cps;      /* cells per second */
     int accum;    /* tick accumulator, 40 ticks per second */
     int len;
     char text[VT_MARK_TEXT];
+    char url[VT_MARK_TEXT];
+    char body[VT_MARK_TEXT];
     uint32_t codepoints[VT_MARK_TEXT]; /* decoded UTF-8 codepoints */
     bool active;
-    bool separator; /* full-width white line (<hr>) */
 } VtMark;
 
 typedef struct {
@@ -86,6 +102,18 @@ typedef struct {
     char title[256];
     int default_cps;
     VtMark marks[VT_MAX_MARKS];
+
+    /* Modal input elements (<input>/<dialog>) */
+    bool modal_active;
+    int modal_id;
+    int modal_kind;
+    char modal_prompt[VT_MARK_TEXT];
+    char modal_value[VT_MARK_TEXT];
+    size_t modal_len;
+
+    /* Host-side hyperlink announcement (OSC 8) */
+    char link_host[VT_MARK_TEXT];
+    bool link_host_dirty;
     void (*reply)(const char* data, size_t len, void* ctx);
     void* reply_ctx;
 
@@ -123,6 +151,11 @@ bool vt_take_title(Vt* vt); /* consumes a pending host-title update */
 unsigned int vt_mouse_modes(const Vt* vt);
 bool vt_has_active_marks(const Vt* vt);
 bool vt_take_clipboard(Vt* vt, char* out, size_t cap);
+bool vt_take_link_host(Vt* vt, char* out, size_t cap);
+bool vt_modal_active(const Vt* vt);
+void vt_modal_feed(Vt* vt, unsigned char c);
+int vt_element_at(const Vt* vt, int row, int col);
+bool vt_element_click(Vt* vt, int row, int col, int button);
 uint32_t vt_cell(const Vt* vt, int row, int col);
 uint16_t vt_cell_attr(const Vt* vt, int row, int col);
 int vt_cursor_x(const Vt* vt);

@@ -525,6 +525,110 @@ static void test_decrqss_literal_and_split(void) {
     puts("DECRQSS literal/split OK");
 }
 
+static void test_elements(void) {
+    Vt* vt = make_vt(6, 60);
+    reply_buffer[0] = '\0';
+
+    vt_feed(vt, "\x1b]9905;https://x;ENLACE\x07", strlen("\x1b]9905;https://x;ENLACE\x07"));
+    char* frame = vt_render(vt);
+    assert(strstr(frame, "ENLACE") != NULL);
+    free(frame);
+    char host[600];
+    assert(vt_take_link_host(vt, host, sizeof(host)));
+    assert(strstr(host, "\x1b]8;;https://x") != NULL);
+    assert(vt_element_at(vt, 0, 0) >= 0);
+    assert(vt_element_click(vt, 0, 0, 0));
+    assert(strstr(reply_buffer, "\x1b]9905;https://x") != NULL);
+
+    // Long url+label must still end with the OSC 8 reset.
+    vt = make_vt(6, 60);
+    char long_osc[700];
+    int len = snprintf(long_osc, sizeof(long_osc),
+                       "\x1b]9905;%s;%s\x07",
+                       "https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                       "Etiqueta larga con texto suficiente para desbordar el buffer de anuncio");
+    vt_feed(vt, long_osc, (size_t)len);
+    assert(vt_take_link_host(vt, host, sizeof(host)));
+    assert(strstr(host, "\x1b]8;;\x07") != NULL);
+
+    reply_buffer[0] = '\0';
+    vt = make_vt(6, 60);
+    vt_feed(vt, "\x1b]9907;1;50\x07", strlen("\x1b]9907;1;50\x07"));
+    frame = vt_render(vt);
+    assert(strstr(frame, "50%") != NULL);
+    free(frame);
+
+    reply_buffer[0] = '\0';
+    vt = make_vt(6, 60);
+    vt_feed(vt, "\x1b]9908;2;OK\x07", strlen("\x1b]9908;2;OK\x07"));
+    frame = vt_render(vt);
+    assert(strstr(frame, "[ OK ]") != NULL);
+    free(frame);
+    assert(vt_element_click(vt, 0, 1, 0));
+    assert(strcmp(reply_buffer, "\x1b]9910;2;click\x07") == 0);
+
+    vt = make_vt(6, 60);
+    vt_feed(vt, "\x1b]9913;3;Titulo;Cuerpo\x07", strlen("\x1b]9913;3;Titulo;Cuerpo\x07"));
+    frame = vt_render(vt);
+    assert(strstr(frame, "> Titulo") != NULL);
+    free(frame);
+    assert(vt_element_click(vt, 0, 0, 0));
+    vt->force_redraw = true;
+    frame = vt_render(vt);
+    assert(strstr(frame, "v Titulo - Cuerpo") != NULL);
+    free(frame);
+
+    reply_buffer[0] = '\0';
+    vt = make_vt(6, 60);
+    vt_feed(vt, "\x1b]9911;4;Nombre:\x07", strlen("\x1b]9911;4;Nombre:\x07"));
+    assert(vt_modal_active(vt));
+    vt_modal_feed(vt, 'A');
+    vt_modal_feed(vt, 'B');
+    vt_modal_feed(vt, '\r');
+    assert(!vt_modal_active(vt));
+    assert(strcmp(reply_buffer, "\x1b]9911;4;AB\x07") == 0);
+
+    reply_buffer[0] = '\0';
+    vt = make_vt(6, 60);
+    vt_feed(vt, "\x1b]9912;5;Clave:\x07", strlen("\x1b]9912;5;Clave:\x07"));
+    vt_modal_feed(vt, 'X');
+    vt_modal_feed(vt, '\r');
+    assert(strstr(reply_buffer, "\x1b]9912;5;X\x07") != NULL);
+
+    reply_buffer[0] = '\0';
+    vt = make_vt(6, 60);
+    vt_feed(vt, "\x1b]9911;6;U:\x07", strlen("\x1b]9911;6;U:\x07"));
+    vt_modal_feed(vt, 27);
+    assert(!vt_modal_active(vt));
+    assert(reply_buffer[0] == '\0');
+
+    // UTF-8 labels decode to codepoints, not raw bytes.
+    vt = make_vt(6, 60);
+    vt_feed(vt, "\x1b]9908;7;\xc3\xa9X\x07", strlen("\x1b]9908;7;\xc3\xa9X\x07"));
+    vt->force_redraw = true;
+    frame = vt_render(vt);
+    assert(strstr(frame, "\xc3\xa9") != NULL);
+    assert(strstr(frame, "\xc3\x83\xc2\xa9") == NULL);
+    free(frame);
+
+    // Disabled button does not emit a click reply.
+    reply_buffer[0] = '\0';
+    vt = make_vt(6, 60);
+    vt_feed(vt, "\x1b]9908;8;OFF\x07\x1b]9909;8;0\x07",
+            strlen("\x1b]9908;8;OFF\x07\x1b]9909;8;0\x07"));
+    assert(!vt_element_click(vt, 0, 0, 0));
+    assert(reply_buffer[0] == '\0');
+
+    // Overlap: the visible (last registered) element wins the click.
+    reply_buffer[0] = '\0';
+    vt = make_vt(6, 60);
+    vt_feed(vt, "\x1b]9908;1;A\x07\x1b]9908;2;B\x07",
+            strlen("\x1b]9908;1;A\x07\x1b]9908;2;B\x07"));
+    assert(vt_element_click(vt, 0, 0, 0));
+    assert(strcmp(reply_buffer, "\x1b]9910;2;click\x07") == 0);
+    puts("elements OK");
+}
+
 int main(void) {
     test_plain_text();
     test_sgr_colors_and_attributes();
@@ -555,6 +659,7 @@ int main(void) {
     test_mark_moves_in_scrollback();
     test_origin_save_restore();
     test_decrqss_literal_and_split();
+    test_elements();
     puts("markterm vt OK");
     return 0;
 }

@@ -47,6 +47,12 @@ ESC ] 9904 ; <cps> BEL      set default speed for new marks (1..60 cells/sec)
 at 8 cells/second by default; the screen and the host cursor are restored
 exactly as they were when markterm exits.
 
+The full element family is documented in `ELEMENTS.md`: `<a>` (OSC 9905),
+`<progress>` (9907), `<button>` (9908/9909/9910), `<details>` (9913) and modal
+`<input>`/`<dialog>` (9911/9912/9914). Buttons and details respond to mouse
+clicks; modal elements capture input until CR/ESC and reply to the child with
+the typed value.
+
 A `<mark>` or `<hr>` is part of the current screen: `clear` (`CSI 2J`/`3J`), a
 full reset (`ESC c`), an erased line, a switch of alternate screen, or the line
 scrolling off the display all remove it. `Shift+PgUp`/`PgDn` scroll the

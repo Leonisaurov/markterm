@@ -264,16 +264,17 @@ static void put_cp(Vt* vt, uint32_t cp) {
 static int decode_utf8(const char* text, uint32_t* out, int max) {
     int n = 0;
     const unsigned char* p = (const unsigned char*)text;
-    while (*p != '\0' && n < max) {
+    while (*p != '\0' && (out == NULL || n < max)) {
         uint32_t cp;
         int extra;
         if (*p < 0x80) { cp = *p++; extra = 0; }
         else if ((*p & 0xe0) == 0xc0) { cp = *p++ & 0x1f; extra = 1; }
         else if ((*p & 0xf0) == 0xe0) { cp = *p++ & 0x0f; extra = 2; }
         else if ((*p & 0xf8) == 0xf0) { cp = *p++ & 0x07; extra = 3; }
-        else { p++; out[n++] = 0xfffd; continue; }
+        else { p++; if (out != NULL) out[n] = 0xfffd; n++; continue; }
         for (int k = 0; k < extra && *p != '\0'; k++) cp = (cp << 6) | (*p++ & 0x3f);
-        out[n++] = cp;
+        if (out != NULL) out[n] = cp;
+        n++;
     }
     return n;
 }
@@ -285,6 +286,7 @@ static void set_mark(Vt* vt, const char* text) {
             memset(m, 0, sizeof(*m));
             m->row = vt->cy;
             m->line_id = vt->line_ids[vt->cy];
+            m->kind = EL_MARK;
             mark_dirty(vt, vt->cy);
             m->pos = 0;
             m->cps = vt->default_cps > 0 ? vt->default_cps : 8;
@@ -300,6 +302,39 @@ static void set_mark(Vt* vt, const char* text) {
     }
 }
 
+static VtMark* alloc_element(Vt* vt, int kind, int id) {
+    for (int i = 0; i < VT_MAX_MARKS; i++) {
+        VtMark* m = &vt->marks[i];
+        if (!m->active) {
+            memset(m, 0, sizeof(*m));
+            m->row = vt->cy;
+            m->line_id = vt->line_ids[vt->cy];
+            m->kind = kind;
+            m->id = id;
+            m->value = 1;
+            m->active = true;
+            mark_dirty(vt, vt->cy);
+            return m;
+        }
+    }
+    return NULL;
+}
+
+static void set_element_text(VtMark* m, const char* text) {
+    size_t n = strlen(text);
+    if (n >= VT_MARK_TEXT) n = VT_MARK_TEXT - 1;
+    memcpy(m->text, text, n);
+    m->text[n] = '\0';
+    m->len = decode_utf8(m->text, m->codepoints, VT_MARK_TEXT);
+}
+
+static VtMark* find_element(Vt* vt, int id) {
+    for (int i = 0; i < VT_MAX_MARKS; i++) {
+        if (vt->marks[i].active && vt->marks[i].id == id) return &vt->marks[i];
+    }
+    return NULL;
+}
+
 static void set_separator(Vt* vt) {
     for (int i = 0; i < VT_MAX_MARKS; i++) {
         VtMark* m = &vt->marks[i];
@@ -307,9 +342,9 @@ static void set_separator(Vt* vt) {
             memset(m, 0, sizeof(*m));
             m->row = vt->cy;
             m->line_id = vt->line_ids[vt->cy];
+            m->kind = EL_HR;
             mark_dirty(vt, vt->cy);
             m->active = true;
-            m->separator = true;
             return;
         }
     }
@@ -737,6 +772,17 @@ static void utf8_byte(Vt* vt, unsigned char ch) {
     if (vt->utf8_need == 0) put_cp(vt, vt->utf8_cp);
 }
 
+static int osc_fields(char* s, char** out, int max) {
+    int n = 0;
+    out[n++] = s;
+    while (n < max && (s = strchr(s, ';')) != NULL) {
+        *s = '\0';
+        s++;
+        out[n++] = s;
+    }
+    return n;
+}
+
 static void finish_osc(Vt* vt) {
     vt->osc[vt->olen] = '\0';
     if (strncmp(vt->osc, "9901;", 5) == 0) set_mark(vt, vt->osc + 5);
@@ -746,6 +792,101 @@ static void finish_osc(Vt* vt) {
         if (cps >= 1 && cps <= 60) vt->default_cps = cps;
     } else if (strncmp(vt->osc, "9902", 4) == 0) {
         clear_marks(vt);
+    } else if (strncmp(vt->osc, "9905;", 5) == 0) {
+        char* f[4];
+        int n = osc_fields(vt->osc + 5, f, 4);
+        VtMark* m = alloc_element(vt, EL_LINK, 0);
+        if (m != NULL) {
+            if (n > 1) {
+                size_t len = strlen(f[0]);
+                if (len >= sizeof(m->url)) len = sizeof(m->url) - 1;
+                memcpy(m->url, f[0], len);
+                m->url[len] = '\0';
+            }
+            set_element_text(m, n > 1 ? f[1] : f[0]);
+            if (m->url[0] != '\0') {
+                const size_t overhead = 12;  // OSC8 prefix + BEL + reset
+                size_t room = sizeof(vt->link_host) - 1 - overhead;
+                size_t ulen = strlen(m->url), tlen = strlen(m->text);
+                if (ulen + tlen > room) {
+                    ulen = room / 2;
+                    tlen = room - ulen;
+                }
+                int len = snprintf(vt->link_host, sizeof(vt->link_host),
+                                   "\x1b]8;;%.*s\x07%.*s\x1b]8;;\x07",
+                                   (int)ulen, m->url, (int)tlen, m->text);
+                if (len > 0) vt->link_host_dirty = true;
+            }
+        }
+    } else if (strncmp(vt->osc, "9907;", 5) == 0) {
+        char* f[4];
+        int n = osc_fields(vt->osc + 5, f, 4);
+        VtMark* m = alloc_element(vt, EL_PROGRESS, n > 1 ? atoi(f[0]) : 0);
+        if (m != NULL && n > 1) m->value = atoi(f[1]);
+    } else if (strncmp(vt->osc, "9908;", 5) == 0) {
+        char* f[4];
+        int n = osc_fields(vt->osc + 5, f, 4);
+        VtMark* m = alloc_element(vt, EL_BUTTON, n > 1 ? atoi(f[0]) : 0);
+        if (m != NULL && n > 1) set_element_text(m, f[1]);
+    } else if (strncmp(vt->osc, "9909;", 5) == 0) {
+        char* f[4];
+        int n = osc_fields(vt->osc + 5, f, 4);
+        VtMark* m = find_element(vt, n > 1 ? atoi(f[0]) : 0);
+        if (m != NULL && m->kind == EL_BUTTON && n > 1) m->value = atoi(f[1]);
+    } else if (strncmp(vt->osc, "9906;", 5) == 0) {
+        char* f[4];
+        int n = osc_fields(vt->osc + 5, f, 4);
+        VtMark* m = find_element(vt, n > 1 ? atoi(f[0]) : 0);
+        if (m != NULL && m->kind == EL_DETAILS && n > 1) m->value = atoi(f[1]);
+    } else if (strncmp(vt->osc, "9913;", 5) == 0) {
+        char* f[4];
+        int n = osc_fields(vt->osc + 5, f, 4);
+        VtMark* m = alloc_element(vt, EL_DETAILS, n > 1 ? atoi(f[0]) : 0);
+        if (m != NULL && n > 1) {
+            set_element_text(m, f[1]);
+            m->value = 0;  // collapsed
+            if (n > 2) {
+                size_t len = strlen(f[2]);
+                if (len >= sizeof(m->body)) len = sizeof(m->body) - 1;
+                memcpy(m->body, f[2], len);
+                m->body[len] = '\0';
+            }
+        }
+    } else if (strncmp(vt->osc, "9911;", 5) == 0 ||
+               strncmp(vt->osc, "9912;", 5) == 0) {
+        char* f[4];
+        int kind = vt->osc[3] == '1' ? EL_INPUT : EL_DIALOG;
+        int n = osc_fields(vt->osc + 5, f, 4);
+        VtMark* m = alloc_element(vt, kind, n > 1 ? atoi(f[0]) : 0);
+        if (m != NULL && n > 1) {
+            set_element_text(m, f[1]);
+            vt->modal_active = true;
+            vt->modal_id = m->id;
+            vt->modal_kind = kind;
+            size_t len = strlen(f[1]);
+            if (len >= sizeof(vt->modal_prompt)) len = sizeof(vt->modal_prompt) - 1;
+            memcpy(vt->modal_prompt, f[1], len);
+            vt->modal_prompt[len] = '\0';
+            vt->modal_value[0] = '\0';
+            vt->modal_len = 0;
+        }
+    } else if (strncmp(vt->osc, "9914;", 5) == 0) {
+        char* f[4];
+        int n = osc_fields(vt->osc + 5, f, 4);
+        int id = n > 1 ? atoi(f[0]) : 0;
+        if (n > 1 && strcmp(f[1], "end") == 0) {
+            if (vt->modal_active && vt->modal_id == id) vt->modal_active = false;
+        } else {
+            VtMark* m = find_element(vt, id);
+            if (m != NULL && (m->kind == EL_INPUT || m->kind == EL_DIALOG)) {
+                vt->modal_active = true;
+                vt->modal_id = id;
+                vt->modal_kind = m->kind;
+                snprintf(vt->modal_prompt, sizeof(vt->modal_prompt), "%s", m->text);
+                vt->modal_value[0] = '\0';
+                vt->modal_len = 0;
+            }
+        }
     } else if (strncmp(vt->osc, "52;", 3) == 0) {
         const char* value = strchr(vt->osc + 3, ';');
         size_t sel_len = value != NULL ? (size_t)(value - (vt->osc + 3)) : 0;
@@ -893,7 +1034,7 @@ void vt_feed(Vt* vt, const char* data, size_t len) {
 void vt_tick(Vt* vt) {
     for (int i = 0; i < VT_MAX_MARKS; i++) {
         VtMark* m = &vt->marks[i];
-        if (!m->active || m->separator) continue;
+        if (!m->active || m->kind != EL_MARK) continue;
         // 40 ticks per second; move at cps cells/second without drift.
         m->accum += m->cps;
         if (m->accum >= 40) {
@@ -943,6 +1084,92 @@ bool vt_take_clipboard(Vt* vt, char* out, size_t cap) {
     memcpy(out, vt->clipboard, n);
     out[n] = '\0';
     return true;
+}
+
+bool vt_element_click(Vt* vt, int row, int col, int button) {
+    if (button != 0) return false;
+    int idx = vt_element_at(vt, row, col);
+    if (idx < 0) return false;
+    VtMark* m = &vt->marks[idx];
+
+    if (m->kind == EL_LINK) {
+        char out[VT_MARK_TEXT + 32];
+        int n = snprintf(out, sizeof(out), "\x1b]9905;%s\x07", m->url);
+        if (n > 0) reply(vt, out, (size_t)n);  // URL to child for clipboard use
+        return true;
+    }
+    if (m->kind == EL_BUTTON) {
+        if (!m->value) return false;
+        char out[64];
+        int n = snprintf(out, sizeof(out), "\x1b]9910;%d;click\x07", m->id);
+        if (n > 0) reply(vt, out, (size_t)n);
+        return true;
+    }
+    if (m->kind == EL_DETAILS) {
+        m->value = m->value ? 0 : 1;
+        mark_dirty_for_line(vt, m->line_id);
+        vt->dirty = true;
+        return true;
+    }
+    return false;
+}
+
+bool vt_take_link_host(Vt* vt, char* out, size_t cap) {
+    if (!vt->link_host_dirty) return false;
+    vt->link_host_dirty = false;
+    if (cap == 0) return true;
+    size_t n = strlen(vt->link_host);
+    if (n >= cap) n = cap - 1;
+    memcpy(out, vt->link_host, n);
+    out[n] = '\0';
+    return true;
+}
+
+bool vt_modal_active(const Vt* vt) { return vt->modal_active; }
+
+void vt_modal_feed(Vt* vt, unsigned char c) {
+    if (!vt->modal_active) return;
+    VtMark* m = find_element(vt, vt->modal_id);
+    if (m != NULL) mark_dirty_for_line(vt, m->line_id);
+
+    if (c == '\r' || c == '\n') {
+        char out[VT_MARK_TEXT + 64];
+        int n = snprintf(out, sizeof(out), "\x1b]%d;%d;%s\x07",
+                         vt->modal_kind == EL_INPUT ? 9911 : 9912,
+                         vt->modal_id, vt->modal_value);
+        if (n > 0) reply(vt, out, (size_t)n);
+        vt->modal_active = false;
+        return;
+    }
+    if (c == 27) {
+        vt->modal_active = false;
+        return;
+    }
+    if (c == '\b' || c == 127) {
+        if (vt->modal_len > 0) vt->modal_value[--vt->modal_len] = '\0';
+        return;
+    }
+    if (c >= 32 && vt->modal_len + 1 < sizeof(vt->modal_value)) {
+        vt->modal_value[vt->modal_len++] = (char)c;
+        vt->modal_value[vt->modal_len] = '\0';
+    }
+}
+
+int vt_element_at(const Vt* vt, int row, int col) {
+    if (row < 0 || row >= vt->rows || col < 0 || col >= vt->cols) return -1;
+    int line_id = line_id_at((Vt*)vt, row);
+    // The renderer lets later elements win when they overlap; clicks must
+    // resolve in the same order.
+    for (int i = VT_MAX_MARKS - 1; i >= 0; i--) {
+        const VtMark* m = &vt->marks[i];
+        if (!m->active || m->line_id != line_id) continue;
+        int width = 0;
+        if (m->kind == EL_LINK) width = m->len;
+        else if (m->kind == EL_BUTTON) width = decode_utf8(m->text, NULL, 0) + 4;
+        else if (m->kind == EL_DETAILS) width = decode_utf8(m->text, NULL, 0) + 3;
+        if (col < width) return i;
+    }
+    return -1;
 }
 
 bool vt_take_title(Vt* vt) {
@@ -1017,30 +1244,94 @@ static VtCell rendered_cell(Vt* vt, int r, int c, bool has_mark) {
     else cell = row[c];
     if (cell.cp == 0) cell.cp = ' ';
 
-    // The only non-VT feature: a registered <mark> follows its line even
-    // when that line is currently shown from the scrollback.
+    // Non-VT elements follow their line_id, including into the scrollback.
     if (!has_mark) return cell;
     int line_id = line_id_at(vt, r);
     for (int i = 0; i < VT_MAX_MARKS; i++) {
         VtMark* m = &vt->marks[i];
         if (!m->active || m->line_id != line_id) continue;
-        if (m->separator) {
+
+        if (m->kind == EL_HR) {
             cell.cp = ' ';
             cell.attr = VT_ATTR_DEF_FG;
             memset(cell.fg, 0, 3);
-            cell.bg[0] = 255;
-            cell.bg[1] = 255;
-            cell.bg[2] = 255;
+            cell.bg[0] = cell.bg[1] = cell.bg[2] = 255;
             continue;
         }
-        int idx = c - m->pos;
-        if (idx >= 0 && idx < m->len) {
-            cell.cp = m->codepoints[idx];
-            cell.attr = VT_ATTR_BOLD | VT_ATTR_UNDER | VT_ATTR_DEF_FG | VT_ATTR_DEF_BG;
-        } else if (c >= m->pos && c < m->pos + m->len) {
-            cell.cp = ' ';
-            cell.attr = VT_ATTR_BOLD | VT_ATTR_UNDER | VT_ATTR_DEF_FG | VT_ATTR_DEF_BG;
+        if (m->kind == EL_PROGRESS) {
+            char bar[VT_MARK_TEXT];
+            int pct = m->value < 0 ? 0 : m->value > 100 ? 100 : m->value;
+            int width = vt->cols > 20 ? 20 : vt->cols;
+            int n = snprintf(bar, sizeof(bar), "[");
+            for (int k = 0; k < width && n < (int)sizeof(bar) - 1; k++) {
+                bar[n++] = k < width * pct / 100 ? '#' : '-';
+            }
+            n += snprintf(bar + n, sizeof(bar) - (size_t)n, "] %d%%", pct);
+            cell.cp = c < n ? (uint32_t)(unsigned char)bar[c] : ' ';
+            cell.attr = VT_ATTR_BOLD | VT_ATTR_DEF_FG | VT_ATTR_DEF_BG;
+            continue;
         }
+
+        uint16_t style = VT_ATTR_DEF_FG | VT_ATTR_DEF_BG;
+        uint32_t glyphs[VT_MARK_TEXT];
+        switch (m->kind) {
+            case EL_MARK: {
+                int idx = c - m->pos;
+                if (idx >= 0 && idx < m->len) cell.cp = m->codepoints[idx];
+                else if (c >= m->pos && c < m->pos + m->len) cell.cp = ' ';
+                else continue;
+                style |= VT_ATTR_BOLD | VT_ATTR_UNDER;
+                break;
+            }
+            case EL_LINK:
+                if (c >= m->len) continue;
+                cell.cp = m->codepoints[c];
+                style |= VT_ATTR_UNDER;
+                break;
+            case EL_BUTTON: {
+                char box[VT_MARK_TEXT];
+                snprintf(box, sizeof(box), "[ %s ]", m->text);
+                int count = decode_utf8(box, glyphs, VT_MARK_TEXT);
+                if (c >= count) continue;
+                cell.cp = glyphs[c];
+                style |= m->value ? VT_ATTR_REVERSE : VT_ATTR_HIDDEN;
+                break;
+            }
+            case EL_DETAILS: {
+                char line[VT_MARK_TEXT];
+                snprintf(line, sizeof(line), "%c %s%s%s",
+                         m->value ? 'v' : '>', m->text,
+                         m->value && m->body[0] ? " - " : "",
+                         m->value ? m->body : "");
+                int count = decode_utf8(line, glyphs, VT_MARK_TEXT);
+                if (c >= count) continue;
+                cell.cp = glyphs[c];
+                style |= VT_ATTR_BOLD;
+                break;
+            }
+            case EL_INPUT:
+            case EL_DIALOG: {
+                char line[VT_MARK_TEXT];
+                size_t cap = sizeof(line) - 2;
+                size_t used = strlen(m->text);
+                if (used > cap) used = cap;
+                memcpy(line, m->text, used);
+                size_t vlen = strlen(vt->modal_value);
+                if (used + vlen > cap) vlen = cap - used;
+                memcpy(line + used, vt->modal_value, vlen);
+                used += vlen;
+                line[used++] = vt->modal_active && m->id == vt->modal_id ? '_' : ' ';
+                line[used] = '\0';
+                int count = decode_utf8(line, glyphs, VT_MARK_TEXT);
+                if (c >= count) continue;
+                cell.cp = glyphs[c];
+                style |= VT_ATTR_REVERSE;
+                break;
+            }
+            default:
+                continue;
+        }
+        cell.attr = style;
     }
     return cell;
 }

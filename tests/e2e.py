@@ -20,6 +20,10 @@ def reconstruct(data):
     r = c = 0
     i = 0
     while i < len(data):
+        if data[i] == 27 and i + 1 < len(data) and data[i + 1] == 0x5D:
+            j = data.find(b"\x07", i + 2)
+            i = j + 1 if j >= 0 else len(data)
+            continue
         if data[i] == 27 and i + 1 < len(data) and data[i + 1] == 0x5B:
             j = i + 2
             while j < len(data) and not (0x40 <= data[j] <= 0x7E):
@@ -304,6 +308,97 @@ class MarkTermTest(unittest.TestCase):
                     time.sleep(0.02)
                 self.assertTrue(out.exists())
                 self.assertNotIn(b"\x1b[M`!!", out.read_bytes())
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                os.close(master)
+
+
+    def test_all_elements_end_to_end(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "elements.bin"
+            master, proc = self.spawn(
+                ["python3", str(ROOT / "tests" / "elements_probe.py"), str(out)]
+            )
+            try:
+                output = bytearray(self.drain(master, 0.8))
+                rows = reconstruct(bytes(output))
+                self.assertTrue(any("LINK" in row for row in rows))
+                self.assertTrue(any("50%" in row for row in rows))
+                self.assertTrue(any("[ OK ]" in row for row in rows))
+                self.assertIn(b"\x1b]8;;https://example.com", bytes(output))
+
+                # Bracketed paste into the modal must not cancel it.
+                os.write(master, b"\x1b[200~AB\x1b[201~\r")
+                output += self.drain(master, 0.3)
+                # Click the button on row 3 (1-based), col 1.
+                os.write(master, b"\x1b[<0;1;3M")
+                output += self.drain(master, 0.3)
+                # Click details on row 4 to expand it.
+                os.write(master, b"\x1b[<0;1;4M")
+                output += self.drain(master, 0.3)
+                os.write(master, b"END")
+
+                deadline = time.monotonic() + 3
+                while not out.exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(out.exists())
+                data = out.read_bytes()
+                self.assertIn(b"\x1b]9911;4;AB\x07", data)
+                self.assertIn(b"\x1b]9910;2;click\x07", data)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                os.close(master)
+
+
+    def test_modal_bare_esc_cancels_and_forwards_char(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "esc.bin"
+            master, proc = self.spawn(
+                ["python3", str(ROOT / "tests" / "elements_probe.py"), str(out)]
+            )
+            try:
+                self.drain(master, 0.8)
+                os.write(master, b"\x1bZ")
+                os.write(master, b"END")
+                deadline = time.monotonic() + 3
+                while not out.exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(out.exists())
+                data = out.read_bytes()
+                self.assertIn(b"Z", data)
+                self.assertNotIn(b"\x1b]9911;4;", data)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                os.close(master)
+
+    def test_x10_click_activates_button_without_mouse_mode(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "x10btn.bin"
+            master, proc = self.spawn(
+                ["python3", str(ROOT / "tests" / "elements_probe.py"), str(out)]
+            )
+            try:
+                self.drain(master, 0.8)
+                os.write(master, b"\x1b[M !#")  # press at row 3, col 1
+                os.write(master, b"\r")          # submit the modal
+                os.write(master, b"END")
+                deadline = time.monotonic() + 3
+                while not out.exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(out.exists())
+                self.assertIn(b"\x1b]9910;2;click\x07", out.read_bytes())
             finally:
                 if proc.poll() is None:
                     proc.kill()

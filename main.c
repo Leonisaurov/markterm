@@ -34,6 +34,9 @@ typedef struct {
     size_t len;
     int mouse_bytes; /* remaining bytes of an X10 mouse report */
     bool mouse_forward;
+    bool modal_esc;
+    bool modal_csi;
+    int mouse_col, mouse_row, mouse_button;
 } Input;
 
 static void forward_to_child(char* forward, size_t* forward_len,
@@ -72,15 +75,60 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
     if (in->mouse_bytes > 0) {
         if (in->mouse_bytes == 3) {
             unsigned char button = (unsigned char)(c - 32);
+            in->mouse_button = button;
             if (button == 64) vt_scroll(vt, 5);
             else if (button == 65) vt_scroll(vt, -5);
             if (button == 64 || button == 65) in->mouse_forward = false;
-        }
+        } else if (in->mouse_bytes == 2) in->mouse_col = c - 32;
+        else if (in->mouse_bytes == 1) in->mouse_row = c - 32;
         if (in->mouse_forward && *forward_len < 4096) {
             forward[(*forward_len)++] = (char)c;
         }
         in->mouse_bytes--;
-        if (in->mouse_bytes == 0) in->mouse_forward = false;
+        if (in->mouse_bytes == 0) {
+            if (in->mouse_button == 0) {
+                vt_element_click(vt, in->mouse_row - 1, in->mouse_col - 1, 0);
+            }
+            in->mouse_forward = false;
+        }
+        return;
+    }
+    if (vt_modal_active(vt)) {
+        if (in->modal_esc) {
+            if (in->len < sizeof(in->seq) - 1) in->seq[in->len++] = (char)c;
+            if (c == '[' || c == 'O') in->modal_csi = true;
+            if (c == '[' || c == 'O' || (c >= 0x20 && c <= 0x3f)) return;
+            in->seq[in->len] = '\0';
+            bool paste_start = strcmp(in->seq, "\x1b[200~") == 0;
+            bool paste_end = strcmp(in->seq, "\x1b[201~") == 0;
+            in->modal_esc = false;
+            in->len = 0;
+            if (paste_start || paste_end) {
+                in->paste = paste_start;
+                return;
+            }
+            if (strcmp(in->seq, "\x1b[M") == 0) {
+                in->mouse_bytes = 3;
+                in->mouse_forward = false;
+                return;
+            }
+            if (in->modal_csi && c >= 0x40 && c <= 0x7e) return;
+            vt_modal_feed(vt, 27);               // bare ESC cancels the modal
+            process_input(in, c, vt, forward, forward_len);
+            return;
+        }
+        if (c == 27) {
+            in->modal_esc = true;
+            in->modal_csi = false;
+            in->len = 0;
+            if (in->len < sizeof(in->seq) - 1) in->seq[in->len++] = (char)c;
+            return;
+        }
+        if (in->paste) {
+            vt_modal_feed(vt, c);
+            return;
+        }
+        vt_modal_feed(vt, c);
         return;
     }
     if (in->in_esc) {
@@ -115,12 +163,17 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
                 if (in->mouse_forward) {
                     forward_to_child(forward, forward_len, in->seq, in->len);
                 }
-            } else if ((c == 'M' || c == 'm') &&
-                       strncmp(in->seq, "\x1b[<", 3) == 0) {
-                // SGR press uses 'M', release uses 'm'; X10 has no release bit
-                // distinction, so translate release as button 3.
-                forward_mouse(vt, in->seq, in->len, c == 'm' ? 3 : -1,
-                              forward, forward_len);
+            } else if (c == 'M' && strncmp(in->seq, "\x1b[<", 3) == 0) {
+                int button = 0, col = 0, row = 0;
+                sscanf(in->seq + 3, "%d;%d;%d", &button, &col, &row);
+                if (vt_element_click(vt, row - 1, col - 1, button)) {
+                    // Element consumed the click; no mouse report to the child.
+                } else {
+                    forward_mouse(vt, in->seq, in->len, -1, forward, forward_len);
+                }
+            } else if (c == 'm' && strncmp(in->seq, "\x1b[<", 3) == 0) {
+                // X10 has no release bit distinction: translate as button 3.
+                forward_mouse(vt, in->seq, in->len, 3, forward, forward_len);
             } else {
                 vt_snap_to_bottom(vt);
                 if (strcmp(in->seq, "\x1b[200~") == 0) in->paste = true;
@@ -291,6 +344,10 @@ int main(int argc, char** argv) {
                     if (len > 0) {
                         ti_write_all(STDOUT_FILENO, title_buf, (size_t)len);
                     }
+                }
+                char link[VT_MARK_TEXT];
+                if (vt_take_link_host(&vt, link, sizeof(link))) {
+                    ti_write_all(STDOUT_FILENO, link, strlen(link));
                 }
                 char clip[256];
                 if (vt_take_clipboard(&vt, clip, sizeof(clip))) {
