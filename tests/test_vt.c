@@ -792,6 +792,32 @@ static void test_details_in_scrollback(void) {
     puts("details in scrollback OK");
 }
 
+static void test_edittext_and_theme(void) {
+    Vt* vt = make_vt(8, 60);
+    vt_feed(vt, "\x1b]9931;8;Nombre;;toast|Guardado|40\x07",
+            strlen("\x1b]9931;8;Nombre;;toast|Guardado|40\x07"));
+    assert(vt_element_click(vt, 0, 1, 0));
+    assert(vt_edit_active(vt));
+    vt_edit_feed(vt, 'A');
+    vt_edit_feed(vt, 'B');
+    assert(strcmp(vt->marks[0].body, "AB") == 0);
+    vt_edit_feed(vt, '\r');
+    assert(!vt_edit_active(vt));
+    assert(vt->toast_id > 0);
+
+    vt = make_vt(8, 60);
+    vt_feed(vt, "\x1b]9930;1\x07", strlen("\x1b]9930;1\x07"));
+    char* frame = vt_render(vt);
+    assert(strstr(frame, "\x1b[38;2;30;30;35m") != NULL);
+    free(frame);
+    vt_feed(vt, "\x1b]9930;0\x07", strlen("\x1b]9930;0\x07"));
+    vt->force_redraw = true;
+    frame = vt_render(vt);
+    assert(strstr(frame, "\x1b[39m") != NULL);
+    free(frame);
+    puts("edittext and theme OK");
+}
+
 static void test_radio_and_meter_edges(void) {
     Vt* vt = make_vt(6, 60);
     vt_feed(vt, "\x1b]9923;1;Aho|Manana|Nino;0\x07",
@@ -1004,6 +1030,7 @@ int main(void) {
     test_event_after_scroll();
     test_events_off_by_default();
     test_modal_action_keeps_cursor_row();
+    test_edittext_and_theme();
     test_radio_and_meter_edges();
     test_auto_ids_are_unique();
     test_details_at_bottom();

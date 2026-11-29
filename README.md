@@ -128,10 +128,24 @@ $ python3 scripts/markterm-demo-app.py               # markterm Studio: app con 
 ```
 
 **markterm Studio** (`markterm-demo-app.py`) es una app completa hecha solo con
-elementos: pestañas que cambian de panel, checkboxes que actualizan un medidor,
-sliders, un `<select>`, un grupo de radio, tablas, badges, botones que encadenan
-acciones, diálogos, toasts, `<details>` y enlaces. Todo se gestiona dentro de
+elementos: pestañas que cambian de panel, checkboxes que suman progreso, un
+`<edittext>` para escribir tareas, sliders, un `<select>` de tema que cambia
+los colores reales, un grupo de radio, tablas, badges, botones que encadenan
+acciones, medidores, toasts, `<details>` y enlaces. Todo se gestiona dentro de
 markterm: ningún script se queda escuchando. Necesita ~30 filas de terminal.
+
+Interacción:
+
+- Clic en una pestaña cambia de panel; el pie permanece visible.
+- En `<select>` puedes teclear `1..N` o usar **↑/↓** y Enter. Esc cancela.
+- Clic en `[ Nombre: ... ]` enfoca el `<edittext>`; escribe, Enter ejecuta su
+  acción y Esc cancela.
+- Clic en un medidor o una fila de la tabla muestra su valor (acción vía
+  `OSC 9929`).
+
+Nuevos escapes: `9929;<id>;<acción>` (acción genérica), `9930;<0..2>` (tema:
+auto/claro/oscuro), `9931;<id>;<label>;<valor>;<acción>` (edittext). Acciones:
+`theme|<n>` (o `theme|sel` desde un select), `meteradd|<id>|<delta>`.
 
 `<details>` es un bloque real: al desplegar inserta sus líneas justo debajo y
 desplaza todo lo posterior hacia abajo; al plegar lo deshace y todo vuelve

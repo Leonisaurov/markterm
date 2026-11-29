@@ -26,7 +26,11 @@ Estado: **todos implementados** (ronda `ebfdeb0` + commit de elementos). `✓` =
 | `<radio>` | `OSC 9923;<id>;<op1\|op2…>;<index> BEL` | grupo de opciones mutuamente excluyentes en línea | clic selecciona una | implementado |
 | `<badge>` | `OSC 9925;<id>;<texto>;<action> BEL` | etiqueta resaltada | clic ejecuta acción | implementado |
 | `<meter>` | `OSC 9928;<id>;<label>;<value>;<max> BEL` | medidor segmentado de solo lectura | clic muestra el valor | implementado |
+| `<edittext>` | `OSC 9931;<id>;<label>;<valor>;<action> BEL` | campo de texto en línea; clic lo enfoca, Enter ejecuta su acción, Esc cancela | captura teclado solo mientras tiene el foco | implementado |
+| tema | `OSC 9930;<0..2> BEL`, acción `theme\|<n>` / `theme\|sel` | paleta real: auto, claro, oscuro | cambia los colores del render | implementado |
+| acción genérica | `OSC 9929;<id>;<action> BEL` | asocia una acción a cualquier elemento | la ejecuta el clic | implementado |
 | panel | `OSC 9927;<grupo> BEL` + acción `group\|<n>` | agrupa elementos en paneles; grupo 0 siempre visible | las pestañas cambian de panel | implementado |
+| navegación | **↑/↓** dentro de un `<select>` | mueve la opción resaltada | Enter confirma, Esc cancela | implementado |
 
 ## Reglas para cualquier elemento nuevo
 

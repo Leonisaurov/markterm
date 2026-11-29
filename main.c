@@ -103,6 +103,10 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
         }
         return;
     }
+    if (vt_edit_active(vt)) {
+        vt_edit_feed(vt, c);
+        return;
+    }
     if (vt_modal_active(vt)) {
         if (in->modal_esc) {
             if (in->len < sizeof(in->seq) - 1) in->seq[in->len++] = (char)c;
@@ -125,7 +129,11 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
                 in->mouse_forward = false;
                 return;
             }
-            if (in->modal_csi && c >= 0x40 && c <= 0x7e) return;
+            if (in->modal_csi && c >= 0x40 && c <= 0x7e) {
+                if (c == 'A') vt_modal_move(vt, -1);  // flecha arriba
+                else if (c == 'B') vt_modal_move(vt, 1);  // flecha abajo
+                return;
+            }
             vt_modal_feed(vt, 27);               // bare ESC cancels the modal
             process_input(in, c, vt, forward, forward_len);
             return;

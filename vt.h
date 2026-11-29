@@ -55,6 +55,7 @@ typedef enum {
     EL_RADIO,
     EL_BADGE,
     EL_METER,
+    EL_EDIT,
 } VtElementKind;
 
 typedef struct {
@@ -73,6 +74,7 @@ typedef struct {
     char text[VT_MARK_TEXT];
     char url[VT_MARK_TEXT];
     char body[VT_MARK_TEXT];
+    char action[VT_MARK_TEXT];  /* acción genérica (OSC 9929) */
     uint32_t codepoints[VT_MARK_TEXT]; /* decoded UTF-8 codepoints */
     bool active;
 } VtMark;
@@ -138,6 +140,8 @@ typedef struct {
     int last_progress_id;  /* barra creada más recientemente (id 0 en acciones) */
     int active_group;   /* panel visible: 0 = todos */
     int reg_group;      /* grupo asignado a los elementos que se registren */
+    int theme;          /* 0 auto, 1 claro, 2 oscuro */
+    int edit_id;        /* EditText con el foco (0 = ninguno) */
     int action_row;     /* fila del elemento que originó la acción */
     int toast_id;
     int toast_top, toast_left, toast_w, toast_h;
@@ -190,6 +194,9 @@ bool vt_take_clipboard(Vt* vt, char* out, size_t cap);
 bool vt_take_link_host(Vt* vt, char* out, size_t cap);
 bool vt_modal_active(const Vt* vt);
 void vt_modal_feed(Vt* vt, unsigned char c);
+void vt_modal_move(Vt* vt, int delta);  /* select: mueve la selección */
+bool vt_edit_active(const Vt* vt);
+void vt_edit_feed(Vt* vt, unsigned char c);
 int vt_element_at(const Vt* vt, int row, int col);
 bool vt_element_click(Vt* vt, int row, int col, int button);
 uint32_t vt_cell(const Vt* vt, int row, int col);

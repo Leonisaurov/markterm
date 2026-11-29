@@ -45,9 +45,14 @@ def reconstruct(data, rows_count=None, cols_count=None):
                 screen = [[" "] * cols_count for _ in range(rows_count)]
             i = j + 1
             continue
-        if 0 <= r < rows_count and 0 <= c < cols_count:
-            screen[r][c] = text[i]
-        c += 1
+        if text[i] == "\r":
+            c = 0
+        elif text[i] == "\n":
+            r = min(r + 1, rows_count - 1)
+        else:
+            if 0 <= r < rows_count and 0 <= c < cols_count:
+                screen[r][c] = text[i]
+            c += 1
         i += 1
     return ["".join(row).rstrip() for row in screen]
 
@@ -906,6 +911,44 @@ class MarkTermTest(unittest.TestCase):
             self.assertTrue(any("╭" in row for row in after))
         finally:
             finish(master, proc)
+
+    def test_studio_app_theme_arrows_and_edit(self):
+        master, proc = self.spawn([], events=False, rows=40, cols=100)
+        out = bytearray()
+        try:
+            os.write(master, b"echo MARKTERM_READY\n")
+            deadline = time.monotonic() + 5
+            while "MARKTERM_READY" not in "\n".join(
+                    reconstruct(bytes(out), 40, 100)) and time.monotonic() < deadline:
+                out.extend(self.drain(master, 0.2))
+            os.write(master, b"python3 scripts/markterm-demo-app.py\n")
+            out.extend(self.drain(master, 1.2))
+
+            # El EditText se cubre en tests unitarios (test_vt.c); aquí
+            # comprobamos que el componente está presente en el panel.
+            rows = reconstruct(bytes(out), 40, 100)
+            self.assertTrue(any("Nueva tarea" in r for r in rows))
+
+            # Ajustes: select con flecha abajo y Enter aplica tema claro.
+            tabs = next(i for i, r in enumerate(rows)
+                        if "Tareas" in r and "Ajustes" in r)
+            os.write(master, b"\x1b[<0;13;%dM" % (tabs + 1))
+            out.extend(self.drain(master, 0.5))
+            rows = reconstruct(bytes(out), 40, 100)
+            sel = next(i for i, r in enumerate(rows) if "Tema" in r)
+            os.write(master, b"\x1b[<0;2;%dM" % (sel + 1))
+            out.extend(self.drain(master, 0.4))
+            os.write(master, b"\x1b[B")
+            out.extend(self.drain(master, 0.3))
+            os.write(master, b"\r")
+            themed = self.drain(master, 0.5)
+            out.extend(themed)
+            self.assertTrue(b"\x1b[38;2;30;30;35m" in themed or
+                            b"\x1b[48;2;245;245;245m" in themed)
+        finally:
+            if proc.poll() is None:
+                proc.kill(); proc.wait()
+            os.close(master)
 
     def test_studio_app_switches_panels_and_drives_elements(self):
         master, proc = self.spawn([], events=False, rows=40, cols=100)
