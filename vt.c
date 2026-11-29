@@ -67,6 +67,9 @@ static void append_cp(char** buf, size_t* len, size_t* cap, uint32_t cp) {
 
 static int line_id_at(Vt* vt, int r);
 static void dirty_modal_rows(Vt* vt);
+static bool in_modal(Vt* vt, int r, int c);
+static bool in_toast(Vt* vt, int r, int c);
+static bool overlay_click(Vt* vt, int row, int col);
 
 static void mark_dirty(Vt* vt, int row) {
     if (row >= 0 && row < VT_MAX_ROWS) vt->dirty_rows[row] = true;
@@ -836,6 +839,14 @@ static void buf_num(char* dst, size_t* n, size_t cap, int v) {
     dst[*n] = '\0';
 }
 
+// Saturates instead of overflowing when the tick counter is near INT_MAX.
+static int toast_expiry(Vt* vt, int ticks) {
+    if (ticks < 1) ticks = 1;
+    if (ticks > 400) ticks = 400;
+    if (vt->ticks > INT_MAX - ticks) return INT_MAX;
+    return vt->ticks + ticks;
+}
+
 static void finish_osc(Vt* vt) {
     vt->osc[vt->olen] = '\0';
     if (strncmp(vt->osc, "9901;", 5) == 0) set_mark(vt, vt->osc + 5);
@@ -995,6 +1006,11 @@ static void finish_osc(Vt* vt) {
             memcpy(m->body, f[2], len);
             m->body[len] = '\0';
             m->value = n > 3 ? atoi(f[3]) : 0;
+            if (m->value < 0) m->value = 0;
+            int opts = 0;
+            char fld[VT_MARK_TEXT];
+            while (pipe_field(m->body, opts, fld, sizeof(fld))) opts++;
+            if (opts > 0 && m->value >= opts) m->value = 0;
             mark_dirty_for_line(vt, m->line_id);
             vt->dirty = true;
         }
@@ -1023,9 +1039,7 @@ static void finish_osc(Vt* vt) {
         if (m != NULL && n > 1) {
             set_element_text(m, f[1]);
             int ticks = n > 2 ? atoi(f[2]) : 40;
-            if (ticks < 1) ticks = 1;
-            if (ticks > 400) ticks = 400;
-            m->expiry = vt->ticks + ticks;
+            m->expiry = toast_expiry(vt, ticks);
             vt->toast_id = m->id;
             for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
             vt->dirty = true;
@@ -1217,7 +1231,7 @@ void vt_feed(Vt* vt, const char* data, size_t len) {
 }
 
 void vt_tick(Vt* vt) {
-    vt->ticks++;
+    if (vt->ticks < INT_MAX) vt->ticks++;
     if (vt->toast_id > 0) {
         VtMark* toast = find_element(vt, vt->toast_id);
         if (toast != NULL && toast->active && vt->ticks >= toast->expiry) {
@@ -1442,9 +1456,7 @@ static void run_single_action(Vt* vt, char* action) {
         if (m != NULL) {
             set_element_text(m, f[1]);
             int ticks = n > 2 ? atoi(f[2]) : 40;
-            if (ticks < 1) ticks = 1;
-            if (ticks > 400) ticks = 400;
-            m->expiry = vt->ticks + ticks;
+            m->expiry = toast_expiry(vt, ticks);
             vt->toast_id = m->id;
             for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
             vt->dirty = true;
@@ -1506,6 +1518,7 @@ static void run_action(Vt* vt, const char* action) {
 
 bool vt_element_click(Vt* vt, int row, int col, int button) {
     if (button != 0) return false;
+    if (overlay_click(vt, row, col)) return true;
     int idx = vt_element_at(vt, row, col);
     if (idx < 0) return false;
     VtMark* m = &vt->marks[idx];
@@ -1594,6 +1607,12 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
         return true;
     }
     if (m->kind == EL_SELECT) {
+        int selected = m->value;
+        int count = 0;
+        char fld[VT_MARK_TEXT];
+        while (pipe_field(m->body, count, fld, sizeof(fld))) count++;
+        if (selected < 0 || (count > 0 && selected >= count)) selected = 0;
+        vt->modal_sel = selected;
         vt->modal_active = true;
         vt->modal_id = m->id;
         vt->modal_kind = EL_SELECT;
@@ -1774,6 +1793,19 @@ static bool in_modal(Vt* vt, int r, int c) {
     return vt->modal_h > 0 && r >= vt->modal_top &&
            r < vt->modal_top + vt->modal_h && c >= vt->modal_left &&
            c < vt->modal_left + vt->modal_w;
+}
+
+static bool in_toast(Vt* vt, int r, int c) {
+    return vt->toast_h > 0 && r >= vt->toast_top &&
+           r < vt->toast_top + vt->toast_h && c >= vt->toast_left &&
+           c < vt->toast_left + vt->toast_w;
+}
+
+// Un clic sobre una capa flotante se consume: no debe activar el elemento
+// que queda debajo ni reenviarse al proceso hijo.
+static bool overlay_click(Vt* vt, int row, int col) {
+    if (in_modal(vt, row, col) || in_toast(vt, row, col)) return true;
+    return false;
 }
 
 // Rellena el interior de una fila del modal con un texto UTF-8.

@@ -1,6 +1,7 @@
 #include "../vt.h"
 
 #include <assert.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -716,6 +717,43 @@ static void test_new_elements(void) {
     vt_modal_feed(vt, '\r');
     assert(!vt_modal_active(vt));
     assert(vt->marks[0].value == 1);
+
+    // La selección actual se siembra al abrir y sobrevive a Enter.
+    vt = make_vt(10, 60);
+    vt_feed(vt, "\x1b]9916;5;Color;Rojo|Verde|Azul;2\x07",
+            strlen("\x1b]9916;5;Color;Rojo|Verde|Azul;2\x07"));
+    assert(vt->marks[0].value == 2);
+    assert(vt_element_click(vt, 0, 2, 0));
+    assert(vt->modal_sel == 2);
+    vt_modal_feed(vt, '\r');
+    assert(vt->marks[0].value == 2);
+
+    // Índice fuera de rango se normaliza sin crash.
+    vt = make_vt(10, 60);
+    vt_feed(vt, "\x1b]9916;5;X;a|b;99\x07",
+            strlen("\x1b]9916;5;X;a|b;99\x07"));
+    assert(vt->marks[0].value == 0);
+
+    // Expiry satura en INT_MAX sin desbordamiento firmado.
+    vt = make_vt(10, 60);
+    vt->ticks = INT_MAX - 5;
+    vt_feed(vt, "\x1b]9918;6;Aviso;400\x07",
+            strlen("\x1b]9918;6;Aviso;400\x07"));
+    assert(vt->marks[0].expiry == INT_MAX);
+    vt_tick(vt);
+    free(vt_render(vt));
+
+    // Un clic sobre el toast no activa el elemento que hay debajo.
+    vt = make_vt(10, 60);
+    vt_feed(vt, "\n\n\n\n\n\n\x1b]9908;9;B;X\x07",
+            strlen("\n\n\n\n\n\n\x1b]9908;9;B;X\x07"));
+    int toast_row = vt_cursor_y(vt);
+    vt_feed(vt, "\x1b]9918;6;Aviso;400\x07",
+            strlen("\x1b]9918;6;Aviso;400\x07"));
+    free(vt_render(vt));
+    assert(vt->toast_h > 0);
+    assert(vt_element_click(vt, toast_row, vt->toast_left, 0));
+    assert(vt->marks[0].value == 1);  // botón intacto
 
     vt = make_vt(10, 60);
     vt_feed(vt, "\x1b]9918;6;Aviso;3\x07",
