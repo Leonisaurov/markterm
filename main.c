@@ -13,7 +13,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#define KEYEXPAND_VERSION "0.1.0"
+#define MARKTERM_VERSION "1.0.0"
 
 static volatile sig_atomic_t resized = 1;
 static int active_master_fd = -1;
@@ -21,6 +21,52 @@ static int active_master_fd = -1;
 static void handle_winch(int signum) {
     (void)signum;
     resized = 1;
+}
+
+typedef struct {
+    bool in_esc;
+    bool paste;
+    char seq[32];
+    size_t len;
+} Input;
+
+static void vt_reply(const char* data, size_t len, void* ctx) {
+    int* master = ctx;
+    ti_write_all(*master, data, len);
+}
+
+static void process_input(Input* in, unsigned char c, Vt* vt,
+                          char* forward, size_t* forward_len) {
+    if (in->in_esc) {
+        if (in->len < sizeof(in->seq) - 1) in->seq[in->len++] = (char)c;
+        if (c >= 0x40 && c <= 0x7e) {
+            in->seq[in->len] = '\0';
+            if (strcmp(in->seq, "\x1b[5~") == 0) vt_scroll(vt, 5);
+            else if (strcmp(in->seq, "\x1b[6~") == 0) vt_scroll(vt, -5);
+            else {
+                if (strcmp(in->seq, "\x1b[200~") == 0) in->paste = true;
+                else if (strcmp(in->seq, "\x1b[201~") == 0) in->paste = false;
+                if (*forward_len + in->len < 4096) {
+                    memcpy(forward + *forward_len, in->seq, in->len);
+                    *forward_len += in->len;
+                }
+            }
+            in->in_esc = false;
+            in->len = 0;
+        }
+        return;
+    }
+    if (in->paste) {
+        if (*forward_len < 4096) forward[(*forward_len)++] = (char)c;
+        return;
+    }
+    if (c == 27) {
+        in->in_esc = true;
+        in->len = 0;
+        if (in->len < sizeof(in->seq) - 1) in->seq[in->len++] = (char)c;
+        return;
+    }
+    if (*forward_len < 4096) forward[(*forward_len)++] = (char)c;
 }
 
 static void draw(Vt* vt) {
@@ -34,7 +80,7 @@ static void draw(Vt* vt) {
 int main(int argc, char** argv) {
     if (argc > 1 && (strcmp(argv[1], "--version") == 0 ||
                      strcmp(argv[1], "-V") == 0)) {
-        printf("markterm %s\n", KEYEXPAND_VERSION);
+        printf("markterm %s\n", MARKTERM_VERSION);
         return 0;
     }
 
@@ -55,6 +101,7 @@ int main(int argc, char** argv) {
 
     Vt vt;
     vt_init(&vt, win.ws_row, win.ws_col);
+    vt.reply = vt_reply;
 
     ti_pty pty;
     ti_pty_options opts = {.termios = have_term ? &saved : NULL, .winsize = &win};
@@ -81,6 +128,7 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
     active_master_fd = pty.master;
+    vt.reply_ctx = &pty.master;
     signal(SIGWINCH, handle_winch);
 
     const char* enter = "\x1b[?1049h\x1b[2J\x1b[H";
@@ -90,6 +138,7 @@ int main(int argc, char** argv) {
     char buffer[4096];
     char forward[4096];
     size_t forward_len = 0;
+    Input input = {0};
     int status = 0;
 
     for (;;) {
@@ -126,21 +175,14 @@ int main(int argc, char** argv) {
         if (fds[1].revents & (POLLIN | POLLHUP | POLLERR)) {
             ssize_t n = read(STDIN_FILENO, buffer, sizeof(buffer));
             if (n > 0) {
+                bool scrolled = false;
+                int before_view = vt.view;
                 for (ssize_t i = 0; i < n; i++) {
-                    unsigned char c = (unsigned char)buffer[i];
-                    if (c == 27 && i + 4 < n && memcmp(buffer + i, "\x1b[5~", 4) == 0) {
-                        vt_scroll(&vt, 5);
-                        draw(&vt);
-                        i += 3;
-                    } else if (c == 27 && i + 4 < n &&
-                               memcmp(buffer + i, "\x1b[6~", 4) == 0) {
-                        vt_scroll(&vt, -5);
-                        draw(&vt);
-                        i += 3;
-                    } else if (forward_len < sizeof(forward)) {
-                        forward[forward_len++] = (char)c;
-                    }
+                    process_input(&input, (unsigned char)buffer[i], &vt,
+                                  forward, &forward_len);
                 }
+                scrolled = vt.view != before_view;
+                if (scrolled) draw(&vt);
                 if (forward_len > 0) {
                     ti_write_all(pty.master, forward, forward_len);
                     forward_len = 0;

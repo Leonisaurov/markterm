@@ -5,70 +5,220 @@
 #include <stdlib.h>
 #include <string.h>
 
+static char reply_buffer[128];
+
+static void capture_reply(const char* data, size_t len, void* ctx) {
+    (void)ctx;
+    size_t n = strlen(reply_buffer);
+    if (n + len < sizeof(reply_buffer)) {
+        memcpy(reply_buffer + n, data, len);
+        reply_buffer[n + len] = '\0';
+    }
+}
+
+static Vt* make_vt(int rows, int cols) {
+    static Vt vt; /* several MB: must not live on the stack */
+    vt_init(&vt, rows, cols);
+    reply_buffer[0] = '\0';
+    vt.reply = capture_reply;
+    return &vt;
+}
+
 static void test_plain_text(void) {
-    Vt vt;
-    vt_init(&vt, 24, 80);
-    vt_feed(&vt, "hello", 5);
-    char* frame = vt_render(&vt);
+    Vt* vt = make_vt(24, 80);
+    vt_feed(vt, "hello", 5);
+    char* frame = vt_render(vt);
     assert(strstr(frame, "hello") != NULL);
     free(frame);
     puts("plain text OK");
 }
 
-static void test_mark_scrolls_and_wraps(void) {
-    Vt vt;
-    vt_init(&vt, 5, 20);
-    vt_feed(&vt, "\x1b]9901;MARK\x07", 12);
-    char* first = vt_render(&vt);
-    vt_tick(&vt);
-    vt_tick(&vt);
-    char* later = vt_render(&vt);
+static void test_sgr_colors_and_attributes(void) {
+    Vt* vt = make_vt(3, 20);
+    vt_feed(vt, "\x1b[1;4;31mR", 10);
+    assert(vt_cell_attr(vt, 0, 0) & VT_ATTR_BOLD);
+    assert(vt_cell_attr(vt, 0, 0) & VT_ATTR_UNDER);
+    assert(!(vt_cell_attr(vt, 0, 0) & VT_ATTR_DEF_FG));
+    char* frame = vt_render(vt);
+    assert(strstr(frame, "\x1b[38;2;205;0;0m") != NULL);
+    free(frame);
+
+    vt_feed(vt, "\x1b[38;2;1;2;3mX", 14);
+    frame = vt_render(vt);
+    assert(strstr(frame, "\x1b[38;2;1;2;3m") != NULL);
+    free(frame);
+
+    vt_feed(vt, "\x1b[7mY", 5);
+    assert(vt_cell_attr(vt, 0, 2) & VT_ATTR_REVERSE);
+    vt_feed(vt, "\x1b[0mZ", 5);
+    assert(vt_cell_attr(vt, 0, 3) & VT_ATTR_DEF_FG);
+    puts("SGR OK");
+}
+
+static void test_utf8_and_wide(void) {
+    Vt* vt = make_vt(3, 20);
+    vt_feed(vt, "\xc3\xa9", 2);
+    assert(vt_cell(vt, 0, 0) == 0xe9);
+    vt_feed(vt, "\xe7\x95\x8cZ", 4);
+    assert(vt_cell(vt, 0, 1) == 0x754c);
+    assert(vt_cell(vt, 0, 2) == 0);
+    assert(vt_cell(vt, 0, 3) == 'Z');
+    char* frame = vt_render(vt);
+    assert(strstr(frame, "\xc3\xa9") != NULL);
+    assert(strstr(frame, "\xe7\x95\x8c") != NULL);
+    free(frame);
+    puts("UTF-8/wide OK");
+}
+
+static void test_cursor_and_edit_ops(void) {
+    Vt* vt = make_vt(5, 20);
+    vt_feed(vt, "abcdef\x1b[1;3H", 12);
+    assert(vt_cursor_x(vt) == 2 && vt_cursor_y(vt) == 0);
+    vt_feed(vt, "\x1b[@X", 4);
+    assert(vt_cell(vt, 0, 2) == 'X');
+    vt_feed(vt, "\x1b[P", 3);
+    assert(vt_cell(vt, 0, 3) == 'd');
+    vt_feed(vt, "abc\x1b[s\x1b[3;1H\x1b[uZ", 16);
+    assert(vt_cursor_x(vt) == 7 && vt_cursor_y(vt) == 0);
+    assert(vt_cell(vt, 0, 6) == 'Z');
+    puts("cursor/edit OK");
+}
+
+static void test_alt_screen_and_modes(void) {
+    Vt* vt = make_vt(5, 20);
+    vt_feed(vt, "normal", 6);
+    vt_feed(vt, "\x1b[?1049h\x1b[2JALT", 15);
+    assert(vt_cell(vt, 0, 0) == 'A');
+    assert(vt_cell_attr(vt, 0, 0) & VT_ATTR_DEF_FG);
+    vt_feed(vt, "\x1b[?1049l", 8);
+    assert(vt_cell(vt, 0, 0) == 'n');
+    vt_feed(vt, "\x1b[?2004h", 8);
+    assert(vt_bracketed_paste(vt));
+    vt_feed(vt, "\x1b[?25l", 6);
+    char* frame = vt_render(vt);
+    assert(strstr(frame, "\x1b[?25l") != NULL);
+    free(frame);
+    puts("modes/alt screen OK");
+}
+
+static void test_replies(void) {
+    Vt* vt = make_vt(5, 20);
+    vt_feed(vt, "\x1b[6n", 4);
+    assert(strcmp(reply_buffer, "\x1b[1;1R") == 0);
+    reply_buffer[0] = '\0';
+    vt_feed(vt, "\x1b[c", 3);
+    assert(strstr(reply_buffer, "\x1b[?") != NULL);
+    puts("DSR/DA OK");
+}
+
+static void test_split_sequences(void) {
+    Vt* vt = make_vt(5, 20);
+    vt_feed(vt, "\x1b[2;3", 5);
+    vt_feed(vt, "HQ", 2);
+    assert(vt_cursor_x(vt) == 3 && vt_cursor_y(vt) == 1);
+    assert(vt_cell(vt, 1, 2) == 'Q');
+    vt_feed(vt, "\xe2", 1);
+    vt_feed(vt, "\x82", 1);
+    vt_feed(vt, "\xac", 1);
+    assert(vt_cell(vt, 1, 3) == 0x20ac);
+    puts("split sequences OK");
+}
+
+static void test_mark_scroll_wrap_and_clear(void) {
+    Vt* vt = make_vt(5, 20);
+    vt_feed(vt, "\x1b]9901;MARK\x07", 12);
+    char* first = vt_render(vt);
+    vt_tick(vt);
+    vt_tick(vt);
+    char* later = vt_render(vt);
     assert(strcmp(first, later) != 0);
     assert(strstr(later, "MARK") != NULL);
-
-    for (int i = 0; i < 100; i++) vt_tick(&vt);
-    char* wrapped = vt_render(&vt);
+    for (int i = 0; i < 100; i++) vt_tick(vt);
+    char* wrapped = vt_render(vt);
     assert(strstr(wrapped, "MARK") != NULL);
-
+    assert(vt_mark_active(vt, 0));
+    vt_feed(vt, "\x1b]9902\x07", 7);
+    assert(!vt_mark_active(vt, 0));
     free(first);
     free(later);
     free(wrapped);
-    puts("mark scroll/wrap OK");
+    puts("mark OK");
 }
 
 static void test_scrollback(void) {
-    Vt vt;
-    vt_init(&vt, 3, 20);
+    Vt* vt = make_vt(3, 20);
     const char* lines = "first\r\nsecond\r\nthird\r\nfourth\r\n";
-    vt_feed(&vt, lines, strlen(lines));
-    char* before = vt_render(&vt);
+    vt_feed(vt, lines, strlen(lines));
+    char* before = vt_render(vt);
     assert(strstr(before, "fourth") != NULL);
-
-    vt_scroll(&vt, 2);
-    char* after = vt_render(&vt);
+    vt_scroll(vt, 2);
+    char* after = vt_render(vt);
     assert(strstr(after, "second") != NULL);
     assert(strcmp(before, after) != 0);
-
     free(before);
     free(after);
     puts("scrollback OK");
 }
 
-static void test_erase_and_cursor(void) {
-    Vt vt;
-    vt_init(&vt, 10, 40);
-    vt_feed(&vt, "abcdef\x1b[2;3H\x1b[KZZ", 17);
-    char* frame = vt_render(&vt);
-    assert(strstr(frame, "ZZ") != NULL);
+static void test_extreme_csi_params(void) {
+    Vt* vt = make_vt(3, 20);
+    const char* attacks[] = {
+        "\x1b[1000000X", "\x1b[1000000P", "\x1b[1000000@",
+        "\x1b[999999999999999999999999999C",
+    };
+    for (unsigned int i = 0; i < sizeof(attacks) / sizeof(attacks[0]); i++) {
+        vt_feed(vt, attacks[i], strlen(attacks[i]));
+    }
+    assert(vt_cursor_x(vt) >= 0 && vt_cursor_x(vt) < 20);
+    char* frame = vt_render(vt);
+    assert(frame != NULL);
     free(frame);
-    puts("cursor/erase OK");
+    puts("extreme CSI params OK");
+}
+
+static void test_split_osc_st(void) {
+    Vt* vt = make_vt(3, 20);
+    vt_feed(vt, "\x1b]0;title", strlen("\x1b]0;title"));
+    vt_feed(vt, "\x1b", 1);
+    vt_feed(vt, "\\", 1);
+    vt_feed(vt, "VISIBLE", strlen("VISIBLE"));
+    assert(strcmp(vt_title(vt), "title") == 0);
+    char* frame = vt_render(vt);
+    assert(strstr(frame, "VISIBLE") != NULL);
+    free(frame);
+    puts("split OSC ST OK");
+}
+
+static void test_mark_follows_scroll(void) {
+    Vt* vt = make_vt(3, 20);
+    vt_feed(vt, "\x1b[3;1H", strlen("\x1b[3;1H"));
+    vt_feed(vt, "\x1b]9901;MARK\x07", strlen("\x1b]9901;MARK\x07"));
+    assert(vt_mark_active(vt, 0));
+    assert(vt_mark_row(vt, 0) == 2);
+    vt_feed(vt, "\n", 1);
+    assert(vt_mark_active(vt, 0));
+    assert(vt_mark_row(vt, 0) == 1);
+    vt_tick(vt);
+    vt_tick(vt);
+    char* frame = vt_render(vt);
+    assert(strstr(frame, "MARK") != NULL);
+    free(frame);
+    puts("mark follows scroll OK");
 }
 
 int main(void) {
     test_plain_text();
-    test_mark_scrolls_and_wraps();
+    test_sgr_colors_and_attributes();
+    test_utf8_and_wide();
+    test_cursor_and_edit_ops();
+    test_alt_screen_and_modes();
+    test_replies();
+    test_split_sequences();
+    test_mark_scroll_wrap_and_clear();
     test_scrollback();
-    test_erase_and_cursor();
+    test_extreme_csi_params();
+    test_split_osc_st();
+    test_mark_follows_scroll();
     puts("markterm vt OK");
     return 0;
 }

@@ -1,10 +1,19 @@
 #include "vt.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum { S_GROUND, S_ESC, S_CSI, S_OSC };
+enum { S_GROUND, S_ESC, S_CSI, S_OSC, S_OSC_ESC };
+enum { PAL_BLK, PAL_RED, PAL_GRN, PAL_YEL, PAL_BLU, PAL_MAG, PAL_CYN, PAL_WHT };
+
+static const uint8_t palette[16][3] = {
+    {0, 0, 0}, {205, 0, 0}, {0, 205, 0}, {205, 205, 0},
+    {0, 0, 205}, {205, 0, 205}, {0, 205, 205}, {229, 229, 229},
+    {127, 127, 127}, {255, 0, 0}, {0, 255, 0}, {255, 255, 0},
+    {0, 0, 255}, {255, 0, 255}, {0, 255, 255}, {255, 255, 255},
+};
 
 static void append(char** buf, size_t* len, size_t* cap, const char* text, size_t n) {
     if (*len + n + 1 > *cap) {
@@ -19,19 +28,69 @@ static void append(char** buf, size_t* len, size_t* cap, const char* text, size_
     (*buf)[*len] = '\0';
 }
 
-static void append_fmt(char** buf, size_t* len, size_t* cap, const char* fmt, int value) {
-    char tmp[64];
-    int n = snprintf(tmp, sizeof(tmp), fmt, value);
-    if (n > 0) append(buf, len, cap, tmp, (size_t)n);
+static void append_cp(char** buf, size_t* len, size_t* cap, uint32_t cp) {
+    char encoded[4];
+    size_t n = 0;
+    if (cp < 0x80) {
+        encoded[n++] = (char)cp;
+    } else if (cp < 0x800) {
+        encoded[n++] = (char)(0xc0 | (cp >> 6));
+        encoded[n++] = (char)(0x80 | (cp & 0x3f));
+    } else if (cp < 0x10000) {
+        encoded[n++] = (char)(0xe0 | (cp >> 12));
+        encoded[n++] = (char)(0x80 | ((cp >> 6) & 0x3f));
+        encoded[n++] = (char)(0x80 | (cp & 0x3f));
+    } else {
+        encoded[n++] = (char)(0xf0 | (cp >> 18));
+        encoded[n++] = (char)(0x80 | ((cp >> 12) & 0x3f));
+        encoded[n++] = (char)(0x80 | ((cp >> 6) & 0x3f));
+        encoded[n++] = (char)(0x80 | (cp & 0x3f));
+    }
+    append(buf, len, cap, encoded, n);
+}
+
+static void blank_cell(Vt* vt, VtCell* cell) {
+    cell->cp = ' ';
+    memcpy(cell->fg, vt->fg, 3);
+    memcpy(cell->bg, vt->bg, 3);
+    cell->attr = vt->attr;
+}
+
+static void clear_cell(VtCell* cell) {
+    cell->cp = ' ';
+    memset(cell->fg, 0, 3);
+    memset(cell->bg, 0, 3);
+    cell->attr = VT_ATTR_DEF_FG | VT_ATTR_DEF_BG;
+}
+
+static void reset_attributes(Vt* vt) {
+    vt->attr = VT_ATTR_DEF_FG | VT_ATTR_DEF_BG;
+    memset(vt->fg, 0, 3);
+    memset(vt->bg, 0, 3);
+}
+
+static void reset_state(Vt* vt) {
+    reset_attributes(vt);
+    vt->cx = 0;
+    vt->cy = 0;
+    vt->top = 0;
+    vt->bottom = vt->rows - 1;
+    vt->saved_x = 0;
+    vt->saved_y = 0;
+    clear_cell(&vt->saved_cell);
 }
 
 void vt_init(Vt* vt, int rows, int cols) {
     memset(vt, 0, sizeof(*vt));
     vt->rows = rows > 0 && rows <= VT_MAX_ROWS ? rows : 24;
     vt->cols = cols > 0 && cols <= VT_MAX_COLS ? cols : 80;
+    reset_state(vt);
+    vt->cursor_visible = true;
     for (int r = 0; r < VT_MAX_ROWS; r++) {
-        for (int c = 0; c < VT_MAX_COLS; c++) vt->cells[r][c].ch = ' ';
+        for (int c = 0; c < VT_MAX_COLS; c++) clear_cell(&vt->cells[r][c]);
     }
+    for (int c = 0; c < VT_MAX_COLS; c++) vt->tabs[c] = (c % 8 == 0 && c > 0) ? c : -1;
+    vt->state = S_GROUND;
 }
 
 void vt_resize(Vt* vt, int rows, int cols) {
@@ -40,40 +99,87 @@ void vt_resize(Vt* vt, int rows, int cols) {
     vt->cols = cols;
     if (vt->cx >= cols) vt->cx = cols - 1;
     if (vt->cy >= rows) vt->cy = rows - 1;
+    if (vt->bottom >= rows || vt->bottom < vt->top) vt->bottom = rows - 1;
+}
+
+static VtCell* current(Vt* vt) {
+    return vt->in_alt ? vt->alt[vt->cy] : vt->cells[vt->cy];
 }
 
 static void erase(Vt* vt, int r1, int r2, int c1, int c2) {
     for (int r = r1; r <= r2; r++) {
-        for (int c = c1; c <= c2; c++) {
-            vt->cells[r][c].ch = ' ';
-            vt->cells[r][c].attr = 0;
+        VtCell* row = vt->in_alt ? vt->alt[r] : vt->cells[r];
+        for (int c = c1; c <= c2; c++) clear_cell(&row[c]);
+    }
+}
+
+static void scroll_region(Vt* vt, int count, bool up) {
+    VtCell* src = vt->in_alt ? vt->alt[vt->top] : vt->cells[vt->top];
+    if (up && !vt->in_alt && vt->top == 0) {
+        VtCell saved[VT_MAX_COLS];
+        memcpy(saved, src, (size_t)vt->cols * sizeof(VtCell));
+        memcpy(vt->history[vt->hist_head], saved, (size_t)vt->cols * sizeof(VtCell));
+        vt->hist_head = (vt->hist_head + 1) % VT_SCROLLBACK;
+        if (vt->hist_count < VT_SCROLLBACK) vt->hist_count++;
+    }
+    for (int n = 0; n < count; n++) {
+        for (int r = vt->top; r < vt->bottom; r++) {
+            VtCell* a = vt->in_alt ? vt->alt[r] : vt->cells[r];
+            VtCell* b = vt->in_alt ? vt->alt[r + 1] : vt->cells[r + 1];
+            if (up) memcpy(a, b, (size_t)vt->cols * sizeof(VtCell));
+            else memcpy(b, a, (size_t)vt->cols * sizeof(VtCell));
+        }
+        VtCell* edge = vt->in_alt ? vt->alt[up ? vt->bottom : vt->top]
+                                  : vt->cells[up ? vt->bottom : vt->top];
+        for (int c = 0; c < vt->cols; c++) clear_cell(&edge[c]);
+
+        // A <mark> belongs to its line: it follows the line when the
+        // screen scrolls and disappears once that line leaves the region.
+        for (int m = 0; m < VT_MAX_MARKS; m++) {
+            VtMark* mark = &vt->marks[m];
+            if (!mark->active) continue;
+            mark->row += up ? -1 : 1;
+            if (mark->row < vt->top || mark->row > vt->bottom) mark->active = false;
         }
     }
 }
 
-static void scroll_up(Vt* vt) {
-    VtCell saved[VT_MAX_COLS];
-    memcpy(saved, vt->cells[0], (size_t)vt->cols * sizeof(VtCell));
-    memcpy(vt->history[vt->hist_head], saved, (size_t)vt->cols * sizeof(VtCell));
-    vt->hist_head = (vt->hist_head + 1) % VT_SCROLLBACK;
-    if (vt->hist_count < VT_SCROLLBACK) vt->hist_count++;
-
-    for (int r = 0; r < vt->rows - 1; r++) {
-        memcpy(vt->cells[r], vt->cells[r + 1], (size_t)vt->cols * sizeof(VtCell));
-    }
-    erase(vt, vt->rows - 1, vt->rows - 1, 0, vt->cols - 1);
-    vt->cy = vt->rows - 1;
+static void index_down(Vt* vt) {
+    if (vt->cy == vt->bottom) scroll_region(vt, 1, true);
+    else if (vt->cy < vt->rows - 1) vt->cy++;
 }
 
-static void put(Vt* vt, unsigned char ch) {
+static void reverse_index(Vt* vt) {
+    if (vt->cy == vt->top) scroll_region(vt, 1, false);
+    else if (vt->cy > 0) vt->cy--;
+}
+
+static bool is_wide(uint32_t cp) {
+    return (cp >= 0x1100 && cp <= 0x115f) ||
+           (cp >= 0x2e80 && cp <= 0xa4cf) ||
+           (cp >= 0xac00 && cp <= 0xd7a3) ||
+           (cp >= 0xf900 && cp <= 0xfaff) ||
+           (cp >= 0xfe30 && cp <= 0xfe6f) ||
+           (cp >= 0xff00 && cp <= 0xff60) ||
+           (cp >= 0x1f300 && cp <= 0x1faff);
+}
+
+static void put_cp(Vt* vt, uint32_t cp) {
     if (vt->cx >= vt->cols) {
         vt->cx = 0;
-        if (vt->cy + 1 >= vt->rows) scroll_up(vt);
-        else vt->cy++;
+        index_down(vt);
     }
-    vt->cells[vt->cy][vt->cx].ch = ch;
-    vt->cells[vt->cy][vt->cx].attr = vt->attr;
+    VtCell* row = current(vt);
+    blank_cell(vt, &row[vt->cx]);
+    row[vt->cx].cp = cp;
+    row[vt->cx].attr |= is_wide(cp) ? VT_ATTR_WIDE : 0;
     vt->cx++;
+    if (is_wide(cp) && vt->cx < vt->cols) {
+        blank_cell(vt, &row[vt->cx]);
+        row[vt->cx].cp = 0;
+        row[vt->cx].attr |= VT_ATTR_WIDE;
+        vt->cx++;
+    }
 }
 
 static void set_mark(Vt* vt, const char* text) {
@@ -95,16 +201,99 @@ static void set_mark(Vt* vt, const char* text) {
     }
 }
 
+static void reply(Vt* vt, const char* data, size_t len) {
+    if (vt->reply != NULL) vt->reply(data, len, vt->reply_ctx);
+}
+
+static void sgr(Vt* vt, const int* p, int count) {
+    for (int i = 0; i < count; i++) {
+        int v = p[i];
+        if (v == 0) reset_attributes(vt);
+        else if (v == 1) vt->attr |= VT_ATTR_BOLD;
+        else if (v == 2) vt->attr |= VT_ATTR_FAINT;
+        else if (v == 3) vt->attr |= VT_ATTR_ITALIC;
+        else if (v == 4) vt->attr |= VT_ATTR_UNDER;
+        else if (v == 5) vt->attr |= VT_ATTR_BLINK;
+        else if (v == 7) vt->attr |= VT_ATTR_REVERSE;
+        else if (v == 8) vt->attr |= VT_ATTR_HIDDEN;
+        else if (v == 9) vt->attr |= VT_ATTR_STRIKE;
+        else if (v == 22) vt->attr &= ~(VT_ATTR_BOLD | VT_ATTR_FAINT);
+        else if (v == 23) vt->attr &= ~VT_ATTR_ITALIC;
+        else if (v == 24) vt->attr &= ~VT_ATTR_UNDER;
+        else if (v == 25) vt->attr &= ~VT_ATTR_BLINK;
+        else if (v == 27) vt->attr &= ~VT_ATTR_REVERSE;
+        else if (v == 28) vt->attr &= ~VT_ATTR_HIDDEN;
+        else if (v == 29) vt->attr &= ~VT_ATTR_STRIKE;
+        else if (v >= 30 && v <= 37) {
+            memcpy(vt->fg, palette[v - 30], 3);
+            vt->attr &= ~VT_ATTR_DEF_FG;
+        } else if (v == 38 && i + 2 < count && p[i + 1] == 2) {
+            vt->fg[0] = (uint8_t)p[i + 2];
+            vt->fg[1] = (uint8_t)p[i + 3];
+            vt->fg[2] = (uint8_t)p[i + 4];
+            vt->attr &= ~VT_ATTR_DEF_FG;
+            i += 4;
+        } else if (v == 38 && i + 1 < count && p[i + 1] == 5 && i + 2 < count) {
+            int idx = p[i + 2] & 15;
+            memcpy(vt->fg, palette[idx], 3);
+            vt->attr &= ~VT_ATTR_DEF_FG;
+            i += 2;
+        } else if (v == 39) {
+            memset(vt->fg, 0, 3);
+            vt->attr |= VT_ATTR_DEF_FG;
+        } else if (v >= 40 && v <= 47) {
+            memcpy(vt->bg, palette[v - 40], 3);
+            vt->attr &= ~VT_ATTR_DEF_BG;
+        } else if (v == 48 && i + 2 < count && p[i + 1] == 2) {
+            vt->bg[0] = (uint8_t)p[i + 2];
+            vt->bg[1] = (uint8_t)p[i + 3];
+            vt->bg[2] = (uint8_t)p[i + 4];
+            vt->attr &= ~VT_ATTR_DEF_BG;
+            i += 4;
+        } else if (v == 48 && i + 1 < count && p[i + 1] == 5 && i + 2 < count) {
+            int idx = p[i + 2] & 15;
+            memcpy(vt->bg, palette[idx], 3);
+            vt->attr &= ~VT_ATTR_DEF_BG;
+            i += 2;
+        } else if (v == 49) {
+            memset(vt->bg, 0, 3);
+            vt->attr |= VT_ATTR_DEF_BG;
+        } else if (v >= 90 && v <= 97) {
+            memcpy(vt->fg, palette[v - 90 + 8], 3);
+            vt->attr &= ~VT_ATTR_DEF_FG;
+        } else if (v >= 100 && v <= 107) {
+            memcpy(vt->bg, palette[v - 100 + 8], 3);
+            vt->attr &= ~VT_ATTR_DEF_BG;
+        }
+    }
+}
+
+static void set_scroll_region(Vt* vt, int top, int bottom) {
+    if (top < 0) top = 0;
+    if (bottom <= top || bottom >= vt->rows) bottom = vt->rows - 1;
+    if (top >= bottom) return;
+    vt->top = top;
+    vt->bottom = bottom;
+    vt->cy = top;
+    vt->cx = 0;
+}
+
 static void csi(Vt* vt, const char* params, char final) {
-    int p[8] = {0};
+    int p[24] = {0};
     int count = 0;
+    bool private_mode = false;
     const char* cur = params;
-    while (*cur != '\0' && count < 8) {
-        if (*cur >= '0' && *cur <= '9') p[count] = p[count] * 10 + (*cur - '0');
+    if (*cur == '?') { private_mode = true; cur++; }
+    while (*cur != '\0' && count < 24) {
+        if (*cur >= '0' && *cur <= '9') {
+            int digit = *cur - '0';
+            if (p[count] <= (INT_MAX - digit) / 10) p[count] = p[count] * 10 + digit;
+            else p[count] = INT_MAX;
+        }
         else if (*cur == ';') count++;
         cur++;
     }
-    if (count < 8) count++;
+    if (count < 24) count++;
 
     int a = p[0] ? p[0] : 1;
     switch (final) {
@@ -112,22 +301,112 @@ static void csi(Vt* vt, const char* params, char final) {
         case 'B': vt->cy += a; break;
         case 'C': vt->cx += a; break;
         case 'D': vt->cx -= a; break;
+        case 'E': vt->cy += a; vt->cx = 0; break;
+        case 'F': vt->cy -= a; vt->cx = 0; break;
+        case 'G': vt->cx = (p[0] ? p[0] : 1) - 1; break;
         case 'H':
-        case 'f': vt->cy = p[0] ? p[0] - 1 : 0;
-                  vt->cx = p[1] ? p[1] - 1 : 0;
+        case 'f': vt->cy = (p[0] ? p[0] : 1) - 1;
+                  vt->cx = (p[1] ? p[1] : 1) - 1;
                   break;
+        case 'd': vt->cy = (p[0] ? p[0] : 1) - 1; break;
         case 'J':
-            if (p[0] == 2) erase(vt, 0, vt->rows - 1, 0, vt->cols - 1);
+            if (p[0] == 2 || p[0] == 3) erase(vt, 0, vt->rows - 1, 0, vt->cols - 1);
             else if (p[0] == 0) {
                 erase(vt, vt->cy, vt->cy, vt->cx, vt->cols - 1);
                 erase(vt, vt->cy + 1, vt->rows - 1, 0, vt->cols - 1);
+            } else erase(vt, 0, vt->cy, 0, vt->cols - 1);
+            break;
+        case 'K':
+            if (p[0] == 2) erase(vt, vt->cy, vt->cy, 0, vt->cols - 1);
+            else if (p[0] == 1) erase(vt, vt->cy, vt->cy, 0, vt->cx);
+            else erase(vt, vt->cy, vt->cy, vt->cx, vt->cols - 1);
+            break;
+        case 'X': {
+            int n = a > vt->cols - vt->cx ? vt->cols - vt->cx : a;
+            if (n > 0) erase(vt, vt->cy, vt->cy, vt->cx, vt->cx + n - 1);
+            break;
+        }
+        case 'm': sgr(vt, p, count); break;
+        case 'r':
+            if (!private_mode) set_scroll_region(vt, p[0] - 1, p[1] - 1);
+            break;
+        case 'L': {  // insert lines
+            int n = a;
+            if (vt->cy >= vt->top && vt->cy <= vt->bottom) {
+                for (int k = 0; k < n; k++) {
+                    scroll_region(vt, 1, false);
+                    erase(vt, vt->cy, vt->cy, 0, vt->cols - 1);
+                }
             }
             break;
-        case 'K': erase(vt, vt->cy, vt->cy, vt->cx, vt->cols - 1); break;
-        case 'm':
-            if (p[0] == 0) vt->attr = 0;
-            else if (p[0] == 1) vt->attr |= 1 << 6;
-            else if (p[0] == 4) vt->attr |= 1 << 7;
+        }
+        case 'M': {  // delete lines
+            int n = a;
+            for (int k = 0; k < n && vt->cy <= vt->bottom; k++) {
+                scroll_region(vt, 1, true);
+            }
+            break;
+        }
+        case '@': {  // insert characters
+            int n = a > vt->cols - vt->cx ? vt->cols - vt->cx : a;
+            VtCell* row = current(vt);
+            for (int c = vt->cols - 1; c >= vt->cx + n; c--) row[c] = row[c - n];
+            for (int c = vt->cx; c < vt->cx + n && c < vt->cols; c++) {
+                blank_cell(vt, &row[c]);
+            }
+            break;
+        }
+        case 'P': {  // delete characters
+            int n = a > vt->cols - vt->cx ? vt->cols - vt->cx : a;
+            VtCell* row = current(vt);
+            for (int c = vt->cx; c + n < vt->cols; c++) row[c] = row[c + n];
+            for (int c = vt->cols - n; c < vt->cols; c++) blank_cell(vt, &row[c]);
+            break;
+        }
+        case 'S': scroll_region(vt, a, true); break;
+        case 'T': scroll_region(vt, a, false); break;
+        case 's': vt->saved_x = vt->cx; vt->saved_y = vt->cy; break;
+        case 'u': vt->cx = vt->saved_x; vt->cy = vt->saved_y; break;
+        case 'h':
+        case 'l': {
+            bool set = (final == 'h');
+            if (private_mode) {
+                for (int i = 0; i < count; i++) {
+                    if (p[i] == 25) vt->cursor_visible = set;
+                    else if (p[i] == 2004) vt->bracketed_paste = set;
+                    else if (p[i] == 1047 || p[i] == 1049 || p[i] == 47) {
+                        if (vt->in_alt != set) {
+                            if (set) {
+                                vt->alt_x = vt->cx;
+                                vt->alt_y = vt->cy;
+                                vt->cx = 0;
+                                vt->cy = 0;
+                            } else {
+                                vt->cx = vt->alt_x;
+                                vt->cy = vt->alt_y;
+                                vt->view = 0;
+                            }
+                            vt->in_alt = set;
+                            memset(vt->alt, 0, sizeof(vt->alt));
+                            for (int r = 0; r < VT_MAX_ROWS; r++) {
+                                for (int c = 0; c < VT_MAX_COLS; c++) clear_cell(&vt->alt[r][c]);
+                            }
+                        }
+                    }
+                }
+            }
+            break;
+        }
+        case 'n':
+            if (p[0] == 6) {
+                char report[32];
+                int n = snprintf(report, sizeof(report), "\x1b[%d;%dR", vt->cy + 1, vt->cx + 1);
+                reply(vt, report, (size_t)n);
+            }
+            break;
+        case 'c':
+            reply(vt, private_mode ? "\x1b[?1;2c" : "\x1b[?62;1;2c",
+                  private_mode ? 6 : 10);
             break;
         default: break;
     }
@@ -138,50 +417,114 @@ static void csi(Vt* vt, const char* params, char final) {
     if (vt->cy >= vt->rows) vt->cy = vt->rows - 1;
 }
 
-void vt_feed(Vt* vt, const char* data, size_t len) {
-    int state = S_GROUND;
-    char params[128] = {0};
-    size_t plen = 0;
-    char osc[VT_MARK_TEXT + 32] = {0};
-    size_t olen = 0;
+static void esc(Vt* vt, char final) {
+    switch (final) {
+        case '7': vt->saved_x = vt->cx; vt->saved_y = vt->cy; break;
+        case '8': vt->cx = vt->saved_x; vt->cy = vt->saved_y; break;
+        case 'D': index_down(vt); break;
+        case 'M': reverse_index(vt); break;
+        case 'c': {
+            vt->in_alt = false;
+            vt->bracketed_paste = false;
+            vt->cursor_visible = true;
+            for (int r = 0; r < VT_MAX_ROWS; r++) {
+                for (int c = 0; c < VT_MAX_COLS; c++) clear_cell(&vt->cells[r][c]);
+            }
+            reset_state(vt);
+            break;
+        }
+        case 'H':
+            for (int c = 0; c < vt->cols; c++) {
+                if (vt->tabs[c] < 0) { vt->tabs[c] = vt->cx; break; }
+            }
+            break;
+        case 'Z': reply(vt, "\x1b[?62;1;2;6;9;15;22c", 20); break;
+        default: break;
+    }
+}
 
+static void utf8_byte(Vt* vt, unsigned char ch) {
+    if (vt->utf8_need == 0) {
+        if (ch < 0x80) put_cp(vt, ch);
+        else if ((ch & 0xe0) == 0xc0) { vt->utf8_cp = ch & 0x1f; vt->utf8_need = 1; }
+        else if ((ch & 0xf0) == 0xe0) { vt->utf8_cp = ch & 0x0f; vt->utf8_need = 2; }
+        else if ((ch & 0xf8) == 0xf0) { vt->utf8_cp = ch & 0x07; vt->utf8_need = 3; }
+        else put_cp(vt, 0xfffd);
+        return;
+    }
+    if ((ch & 0xc0) != 0x80) {
+        vt->utf8_need = 0;
+        put_cp(vt, 0xfffd);
+        put_cp(vt, ch);
+        return;
+    }
+    vt->utf8_cp = (vt->utf8_cp << 6) | (ch & 0x3f);
+    vt->utf8_need--;
+    if (vt->utf8_need == 0) put_cp(vt, vt->utf8_cp);
+}
+
+static void finish_osc(Vt* vt) {
+    vt->osc[vt->olen] = '\0';
+    if (strncmp(vt->osc, "9901;", 5) == 0) set_mark(vt, vt->osc + 5);
+    else if (strncmp(vt->osc, "9902", 4) == 0) {
+        for (int m = 0; m < VT_MAX_MARKS; m++) vt->marks[m].active = false;
+    } else if (strncmp(vt->osc, "0;", 2) == 0 || strncmp(vt->osc, "2;", 2) == 0) {
+        size_t n = strlen(vt->osc + 2);
+        if (n >= sizeof(vt->title)) n = sizeof(vt->title) - 1;
+        memcpy(vt->title, vt->osc + 2, n);
+        vt->title[n] = '\0';
+    }
+    vt->state = S_GROUND;
+}
+
+void vt_feed(Vt* vt, const char* data, size_t len) {
     for (size_t i = 0; i < len; i++) {
         unsigned char ch = (unsigned char)data[i];
-        switch (state) {
+        switch (vt->state) {
             case S_GROUND:
-                if (ch == 27) state = S_ESC;
+                if (ch == 27) vt->state = S_ESC;
                 else if (ch == '\r') vt->cx = 0;
-                else if (ch == '\n' || ch == 8 || ch == 127) {
-                    if (ch == '\n') {
-                        if (vt->cy + 1 >= vt->rows) scroll_up(vt);
-                        else vt->cy++;
-                    } else if (vt->cx > 0) vt->cx--;
-                } else if (ch >= 32) put(vt, ch);
+                else if (ch == '\n') index_down(vt);
+                else if (ch == '\b') { if (vt->cx > 0) vt->cx--; }
+                else if (ch == '\t') {
+                    for (int c = vt->cx + 1; c < vt->cols; c++) {
+                        if (vt->tabs[c] >= 0) { vt->cx = c; break; }
+                    }
+                    if (vt->cx + 1 >= vt->cols) vt->cx = vt->cols - 1;
+                } else if (ch == 7) { /* BEL: ignore */ }
+                else utf8_byte(vt, ch);
                 break;
             case S_ESC:
-                plen = 0; params[0] = '\0';
-                if (ch == '[') state = S_CSI;
-                else if (ch == ']') { state = S_OSC; olen = 0; osc[0] = '\0'; }
-                else state = S_GROUND;
+                vt->plen = 0;
+                vt->params[0] = '\0';
+                if (ch == '[') vt->state = S_CSI;
+                else if (ch == ']') { vt->state = S_OSC; vt->olen = 0; vt->osc[0] = '\0'; }
+                else { esc(vt, (char)ch); vt->state = S_GROUND; }
                 break;
             case S_CSI:
                 if (ch >= 0x40 && ch <= 0x7e) {
-                    params[plen] = '\0';
-                    csi(vt, params, (char)ch);
-                    state = S_GROUND;
-                } else if (plen < sizeof(params) - 1) params[plen++] = (char)ch;
+                    vt->params[vt->plen] = '\0';
+                    csi(vt, vt->params, (char)ch);
+                    vt->state = S_GROUND;
+                } else if (vt->plen < sizeof(vt->params) - 1) {
+                    vt->params[vt->plen++] = (char)ch;
+                }
                 break;
             case S_OSC:
-                if (ch == 7 || (ch == 27 && i + 1 < len && data[i + 1] == '\\')) {
-                    osc[olen] = '\0';
-                    if (strncmp(osc, "9901;", 5) == 0) set_mark(vt, osc + 5);
-                    if (strncmp(osc, "9902", 4) == 0) {
-                        for (int m = 0; m < VT_MAX_MARKS; m++) vt->marks[m].active = false;
-                    }
-                    state = S_GROUND;
-                } else if (olen < sizeof(osc) - 1) osc[olen++] = (char)ch;
+                if (ch == 7) finish_osc(vt);
+                else if (ch == 27) vt->state = S_OSC_ESC;
+                else if (vt->olen < sizeof(vt->osc) - 1) vt->osc[vt->olen++] = (char)ch;
                 break;
-            default: state = S_GROUND; break;
+            case S_OSC_ESC:
+                if (ch == '\\' || ch == 7) finish_osc(vt);
+                else {
+                    finish_osc(vt);
+                    vt_feed(vt, (const char*)&ch, 1);
+                }
+                break;
+            default:
+                vt->state = S_GROUND;
+                break;
         }
     }
 }
@@ -196,7 +539,7 @@ void vt_tick(Vt* vt) {
 }
 
 static VtCell* row_at(Vt* vt, int r) {
-    if (vt->view == 0) return vt->cells[r];
+    if (vt->view == 0) return vt->in_alt ? vt->alt[r] : vt->cells[r];
     int idx = vt->hist_count - vt->view + r;
     if (idx < 0 || idx >= vt->hist_count) return NULL;
     int actual = (vt->hist_head - vt->hist_count + idx + VT_SCROLLBACK) % VT_SCROLLBACK;
@@ -209,47 +552,108 @@ void vt_scroll(Vt* vt, int delta) {
     if (vt->view > vt->hist_count) vt->view = vt->hist_count;
 }
 
+static void emit_sgr(char** buf, size_t* len, size_t* cap, uint16_t attr,
+                     const uint8_t fg[3], const uint8_t bg[3]) {
+    append(buf, len, cap, "\x1b[0m", 4);
+    if (attr & VT_ATTR_BOLD) append(buf, len, cap, "\x1b[1m", 4);
+    if (attr & VT_ATTR_FAINT) append(buf, len, cap, "\x1b[2m", 4);
+    if (attr & VT_ATTR_ITALIC) append(buf, len, cap, "\x1b[3m", 4);
+    if (attr & VT_ATTR_UNDER) append(buf, len, cap, "\x1b[4m", 4);
+    if (attr & VT_ATTR_BLINK) append(buf, len, cap, "\x1b[5m", 4);
+    if (attr & VT_ATTR_HIDDEN) append(buf, len, cap, "\x1b[8m", 4);
+    if (attr & VT_ATTR_STRIKE) append(buf, len, cap, "\x1b[9m", 4);
+
+    const uint8_t* f = fg;
+    const uint8_t* b = bg;
+    if (attr & VT_ATTR_REVERSE) { f = bg; b = fg; }
+    char tmp[64];
+    if (attr & VT_ATTR_DEF_FG) append(buf, len, cap, "\x1b[39m", 5);
+    else {
+        int n = snprintf(tmp, sizeof(tmp), "\x1b[38;2;%d;%d;%dm", f[0], f[1], f[2]);
+        if (n > 0) append(buf, len, cap, tmp, (size_t)n);
+    }
+    if (attr & VT_ATTR_DEF_BG) append(buf, len, cap, "\x1b[49m", 5);
+    else {
+        int n = snprintf(tmp, sizeof(tmp), "\x1b[48;2;%d;%d;%dm", b[0], b[1], b[2]);
+        if (n > 0) append(buf, len, cap, tmp, (size_t)n);
+    }
+}
+
 char* vt_render(Vt* vt) {
     char* buf = NULL;
     size_t len = 0, cap = 0;
     append(&buf, &len, &cap, "\x1b[?25l\x1b[H", 9);
-    uint16_t current_attr = UINT16_MAX;
+    bool have_style = false;
+    uint16_t last_attr = 0;
+    uint8_t last_fg[3] = {0}, last_bg[3] = {0};
 
     for (int r = 0; r < vt->rows; r++) {
         VtCell* row = row_at(vt, r);
         for (int c = 0; c < vt->cols; c++) {
-            unsigned char ch = row != NULL ? row[c].ch : ' ';
-            uint16_t attr = row != NULL ? row[c].attr : 0;
+            VtCell cell = row != NULL ? row[c] : (VtCell){0};
+            if (cell.cp == 0) { /* wide-char continuation */ }
+            if (row == NULL) clear_cell(&cell);
+            if (cell.cp == 0) cell.cp = ' ';
 
-            // The only non-VT feature: a registered <mark> overlays its row.
+            uint16_t attr = cell.attr;
+            bool mark = false;
             if (vt->view == 0) {
                 for (int i = 0; i < VT_MAX_MARKS; i++) {
                     VtMark* m = &vt->marks[i];
                     if (!m->active || m->row != r) continue;
                     int idx = c - m->pos;
                     if (idx >= 0 && idx < m->len) {
-                        ch = (unsigned char)m->text[idx];
-                        attr = (1 << 6) | (1 << 7);
+                        cell.cp = (uint32_t)(unsigned char)m->text[idx];
+                        attr = VT_ATTR_BOLD | VT_ATTR_UNDER | VT_ATTR_DEF_FG | VT_ATTR_DEF_BG;
+                        mark = true;
                     } else if (c >= m->pos && c < m->pos + m->len) {
-                        ch = ' ';
-                        attr = (1 << 6) | (1 << 7);
+                        cell.cp = ' ';
+                        attr = VT_ATTR_BOLD | VT_ATTR_UNDER | VT_ATTR_DEF_FG | VT_ATTR_DEF_BG;
+                        mark = true;
                     }
                 }
             }
 
-            if (attr != current_attr) {
-                append_fmt(&buf, &len, &cap, "\x1b[0m\x1b[%dm", (attr & (1 << 6)) ? 1 : 0);
-                if (attr & (1 << 7)) append(&buf, &len, &cap, "\x1b[4m", 4);
-                current_attr = attr;
+            (void)mark;
+            if (!have_style || attr != last_attr ||
+                memcmp(cell.fg, last_fg, 3) != 0 || memcmp(cell.bg, last_bg, 3) != 0) {
+                emit_sgr(&buf, &len, &cap, attr, cell.fg, cell.bg);
+                have_style = true;
+                last_attr = attr;
+                memcpy(last_fg, cell.fg, 3);
+                memcpy(last_bg, cell.bg, 3);
             }
-            append(&buf, &len, &cap, (const char*)&ch, 1);
+            append_cp(&buf, &len, &cap, cell.cp);
         }
         append(&buf, &len, &cap, "\x1b[K\r\n", 5);
     }
-    append(&buf, &len, &cap, "\x1b[0m\x1b[?25h", 10);
+    append(&buf, &len, &cap, "\x1b[0m", 4);
+    if (vt->cursor_visible) append(&buf, &len, &cap, "\x1b[?25h", 6);
+    else append(&buf, &len, &cap, "\x1b[?25l", 6);
     if (buf == NULL) {
         buf = malloc(1);
         if (buf != NULL) buf[0] = '\0';
     }
     return buf;
 }
+
+uint32_t vt_cell(const Vt* vt, int row, int col) {
+    if (row < 0 || row >= vt->rows || col < 0 || col >= vt->cols) return 0;
+    return (vt->in_alt ? vt->alt[row] : vt->cells[row])[col].cp;
+}
+
+uint16_t vt_cell_attr(const Vt* vt, int row, int col) {
+    if (row < 0 || row >= vt->rows || col < 0 || col >= vt->cols) return 0;
+    return (vt->in_alt ? vt->alt[row] : vt->cells[row])[col].attr;
+}
+
+int vt_cursor_x(const Vt* vt) { return vt->cx; }
+int vt_cursor_y(const Vt* vt) { return vt->cy; }
+bool vt_mark_active(const Vt* vt, int index) {
+    return index >= 0 && index < VT_MAX_MARKS && vt->marks[index].active;
+}
+int vt_mark_row(const Vt* vt, int index) {
+    return index >= 0 && index < VT_MAX_MARKS ? vt->marks[index].row : -1;
+}
+const char* vt_title(const Vt* vt) { return vt->title; }
+bool vt_bracketed_paste(const Vt* vt) { return vt->bracketed_paste; }

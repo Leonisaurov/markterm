@@ -6,6 +6,11 @@ of text that scrolls across the row and wraps back to the start when it reaches
 the end. Scrollback (`Shift+PgUp`/`PgDn`) and normal terminal semantics are
 preserved; everything else is standard.
 
+Supported VT behaviour includes UTF-8 (including wide characters), 8/16-colour
+and 24-bit SGR attributes, cursor movement/save/restore, insert/delete of lines
+and characters, scroll regions, alternate screen, tab stops, bracketed paste,
+DSR/DA replies to the child, and 500 lines of scrollback.
+
 The PTY backend is `terminal_interceptor` (git submodule); markterm only adds
 the screen model, the marquee element and the renderer.
 
@@ -33,8 +38,11 @@ printf '\033]9901;Hola markterm\007'
 ```
 
 The text advances one cell every 50 ms and reappears at the left edge after
-leaving the right edge. Marks are rendered with bold+underline; the underlying
-terminal cells are untouched, so normal output and scrollback still work.
+leaving the right edge. Marks are rendered with bold+underline and follow their
+line when the screen scrolls (they disappear once that line leaves the screen).
+The underlying terminal cells are untouched, so normal output and scrollback
+still work. Oversized CSI parameters are clamped/saturated so malicious output
+cannot corrupt the screen buffer.
 
 ## License
 
