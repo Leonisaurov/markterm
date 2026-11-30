@@ -920,14 +920,23 @@ class MarkTermTest(unittest.TestCase):
             self.drain(master, 0.8)
             os.write(master, b"python3 scripts/markterm-edit.py 1 Nombre\n")
             out.extend(self.drain(master, 0.8))
-            # El campo está en la fila 2 (tras la línea del comando).
-            os.write(master, b"\x1b[<0;1;2M")
+            os.write(master, b"python3 scripts/markterm-checkbox.py 2 Otro 'toast|OK|40' 0\n")
+            out.extend(self.drain(master, 0.8))
+            rows = reconstruct(bytes(out))
+            edit_row = next(i for i, r in enumerate(rows) if "Nombre:" in r) + 1
+            check_row = next(i for i, r in enumerate(rows) if "[ ] Otro" in r) + 1
+            os.write(master, b"\x1b[<0;1;%dM" % edit_row)
             out.extend(self.drain(master, 0.3))
             os.write(master, b"abc")
             out.extend(self.drain(master, 0.3))
             # Un release de ratón no debe filtrarse al shell ni cancelar el foco.
-            os.write(master, b"\x1b[<0;1;2m")
+            os.write(master, b"\x1b[<0;1;%dm" % edit_row)
             out.extend(self.drain(master, 0.3))
+            # Un clic en otro componente sí debe actuar mientras el edit tiene foco.
+            os.write(master, b"\x1b[<0;1;%dM" % check_row)
+            out.extend(self.drain(master, 0.4))
+            self.assertTrue(any("[x] Otro" in row
+                                for row in reconstruct(bytes(out))))
             os.write(master, b"echo LEAKPROBE\r")
             out.extend(self.drain(master, 0.5))
             screen = "\n".join(reconstruct(bytes(out)))

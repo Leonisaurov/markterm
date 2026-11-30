@@ -165,13 +165,27 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
                 bool csi = in->seq[0] == 27 &&
                            (in->seq[1] == '[' || in->seq[1] == ']' ||
                             in->seq[1] == 'O');
+                bool mouse = (c == 'M' || c == 'm') &&
+                             ((csi && in->seq[1] == '[' &&
+                               strncmp(in->seq + 2, "<", 1) == 0) ||
+                              strcmp(in->seq, "\x1b[M") == 0);
                 in->edit_esc = false;
-                in->in_esc = false;
-                in->len = 0;
-                if (csi) return;  // secuencia VT: no cancela el EditText
-                vt_edit_feed(vt, 27);  // ESC suelto: cancela y reprocess
-                process_input(in, c, vt, forward, forward_len);
-                return;
+                if (mouse) {
+                    // Clic sobre otro componente: libera el foco y deja que
+                    // el parser de ratón despache la secuencia completa.
+                    vt_edit_feed(vt, 27);
+                    // no return: continúa el manejo normal de in_esc
+                } else if (csi) {
+                    in->in_esc = false;
+                    in->len = 0;
+                    return;  // secuencia VT: no cancela el EditText
+                } else {
+                    in->in_esc = false;
+                    in->len = 0;
+                    vt_edit_feed(vt, 27);  // ESC suelto: cancela y reprocess
+                    process_input(in, c, vt, forward, forward_len);
+                    return;
+                }
             }
             if (strcmp(in->seq, "\x1b[24~") == 0) {  // F12
                 toggle_mouse_capture();
