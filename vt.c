@@ -1565,16 +1565,15 @@ static void show_event_ex(Vt* vt, int line_id, const char* text,
 }
 
 static void announce_link(Vt* vt, const char* url, const char* label) {
+    (void)label;
+    // Registra el hipervínculo en el terminal anfitrión pero sin pintar
+    // la etiqueta: si no, el host la dibuja sobre la línea del componente.
     const size_t overhead = 12;
     size_t room = sizeof(vt->link_host) - 1 - overhead;
-    size_t ulen = strlen(url), tlen = strlen(label);
-    if (ulen + tlen > room) {
-        ulen = room / 2;
-        tlen = room - ulen;
-    }
+    size_t ulen = strlen(url);
+    if (ulen > room) ulen = room;
     int n = snprintf(vt->link_host, sizeof(vt->link_host),
-                     "\x1b]8;;%.*s\x07%.*s\x1b]8;;\x07",
-                     (int)ulen, url, (int)tlen, label);
+                     "\x1b]8;;%.*s\x07\x1b]8;;\x07", (int)ulen, url);
     if (n > 0) vt->link_host_dirty = true;
 }
 

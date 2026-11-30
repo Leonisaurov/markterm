@@ -1049,29 +1049,48 @@ class MarkTermTest(unittest.TestCase):
             os.close(master)
 
     def test_two_toolbars_have_independent_bars_and_mouse_toggle(self):
-        master, proc = self.spawn([], events=False)
+        master, proc = self.spawn([], events=False, rows=40, cols=100)
         out = bytearray()
         try:
-            self.drain(master, 0.8)
-            for _ in range(2):
+            os.write(master, b"echo MARKTERM_READY\n")
+            deadline = time.monotonic() + 5
+            while "MARKTERM_READY" not in "\n".join(
+                    reconstruct(bytes(out), 40, 100)) and time.monotonic() < deadline:
+                out.extend(self.drain(master, 0.2))
+            for marker in (b"TOOLBAR_ONE", b"TOOLBAR_TWO"):
                 os.write(master, b"python3 scripts/markterm-demo-toolbar.py\n")
                 out.extend(self.drain(master, 1.0))
-            bars = [row.strip() for row in reconstruct(bytes(out)) if "%" in row]
-            self.assertEqual(len(bars), 2)
+                os.write(master, b"echo " + marker + b"\n")
+                deadline = time.monotonic() + 5
+                while marker.decode() not in "\n".join(
+                        reconstruct(bytes(out), 40, 100)) and time.monotonic() < deadline:
+                    out.extend(self.drain(master, 0.2))
 
-            pluses = [i for i, row in enumerate(reconstruct(bytes(out)))
+            def wait_for(needle, count):
+                nonlocal out
+                deadline = time.monotonic() + 5
+                while sum(needle in row for row in reconstruct(bytes(out), 40, 100)) < count:
+                    if time.monotonic() > deadline:
+                        self.fail("no aparecieron %d x %r" % (count, needle))
+                    out.extend(self.drain(master, 0.2))
+
+            wait_for("%", 2)
+            wait_for("[ + ]", 2)
+            bars = [row.strip() for row in reconstruct(bytes(out), 40, 100) if "%" in row]
+            self.assertEqual(len(bars), 2)
+            pluses = [i for i, row in enumerate(reconstruct(bytes(out), 40, 100))
                       if "[ + ]" in row]
             self.assertEqual(len(pluses), 2)
             # El [ + ] superior mueve solo la barra superior.
             os.write(master, b"\x1b[<0;1;%dM" % (pluses[0] + 1))
             out.extend(self.drain(master, 0.5))
-            bars = [row.strip() for row in reconstruct(bytes(out)) if "%" in row]
+            bars = [row.strip() for row in reconstruct(bytes(out), 40, 100) if "%" in row]
             self.assertIn("40%", bars[0])
             self.assertIn("30%", bars[1])
             # El [ + ] inferior mueve solo la barra inferior.
             os.write(master, b"\x1b[<0;1;%dM" % (pluses[1] + 1))
             out.extend(self.drain(master, 0.5))
-            bars = [row.strip() for row in reconstruct(bytes(out)) if "%" in row]
+            bars = [row.strip() for row in reconstruct(bytes(out), 40, 100) if "%" in row]
             self.assertIn("40%", bars[0])
             self.assertIn("40%", bars[1])
 
