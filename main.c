@@ -169,11 +169,20 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
                              ((csi && in->seq[1] == '[' &&
                                strncmp(in->seq + 2, "<", 1) == 0) ||
                               strcmp(in->seq, "\x1b[M") == 0);
+                bool press = c == 'M';
                 in->edit_esc = false;
                 if (mouse) {
-                    // Clic sobre otro componente: libera el foco y deja que
-                    // el parser de ratón despache la secuencia completa.
-                    vt_edit_feed(vt, 27);
+                    // Solo el press sobre OTRO componente libera el foco.
+                    // El release del clic que enfoca el campo no debe
+                    // desenfocarlo, y el release nunca se reenvía al shell.
+                    if (press) {
+                        int row = 0, col = 0, button = 0;
+                        if (sscanf(in->seq, "\x1b[<%d;%d;%dM",
+                                   &button, &col, &row) == 3) {
+                            if (!vt_element_is_edit(vt, row - 1, col - 1))
+                                vt_edit_feed(vt, 27);
+                        }
+                    }
                     // no return: continúa el manejo normal de in_esc
                 } else if (csi) {
                     in->in_esc = false;

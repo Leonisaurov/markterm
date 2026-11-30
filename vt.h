@@ -198,6 +198,7 @@ void vt_modal_move(Vt* vt, int delta);  /* select: mueve la selección */
 bool vt_edit_active(const Vt* vt);
 void vt_edit_feed(Vt* vt, unsigned char c);
 int vt_element_at(const Vt* vt, int row, int col);
+bool vt_element_is_edit(const Vt* vt, int row, int col);
 bool vt_element_click(Vt* vt, int row, int col, int button);
 uint32_t vt_cell(const Vt* vt, int row, int col);
 uint16_t vt_cell_attr(const Vt* vt, int row, int col);

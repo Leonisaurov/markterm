@@ -2166,6 +2166,11 @@ void vt_modal_feed(Vt* vt, unsigned char c) {
     }
 }
 
+bool vt_element_is_edit(const Vt* vt, int row, int col) {
+    int idx = vt_element_at(vt, row, col);
+    return idx >= 0 && vt->marks[idx].kind == EL_EDIT;
+}
+
 int vt_element_at(const Vt* vt, int row, int col) {
     if (row < 0 || row >= vt->rows || col < 0 || col >= vt->cols) return -1;
     int line_id = line_id_at((Vt*)vt, row);
