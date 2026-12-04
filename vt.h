@@ -9,7 +9,9 @@
 #define VT_MAX_ROWS 200
 #define VT_SCROLLBACK 500
 #define VT_MARK_TEXT 512
+#define VT_SPARK_MAX 32
 #define VT_MAX_MARKS 64
+#define VT_MAX_SPAWN_FDS 8
 
 #define VT_ATTR_BOLD    (1u << 0)
 #define VT_ATTR_FAINT   (1u << 1)
@@ -27,6 +29,18 @@
 #define VT_MOUSE_1002 (1u << 1)
 #define VT_MOUSE_1003 (1u << 2)
 #define VT_MOUSE_1006 (1u << 3)
+
+/* Style channels explicitly set on an element (or pending registration). */
+#define VT_STYLE_FG   (1u << 0)
+#define VT_STYLE_BG   (1u << 1)
+#define VT_STYLE_ATTR (1u << 2)
+
+typedef struct {
+    uint8_t fg[3];
+    uint8_t bg[3];
+    uint16_t attr;
+    uint8_t mask;
+} VtStyle;
 
 typedef struct {
     uint32_t cp;
@@ -56,11 +70,14 @@ typedef enum {
     EL_BADGE,
     EL_METER,
     EL_EDIT,
+    EL_SPARKLINE,
+    EL_TEXT,
 } VtElementKind;
 
 typedef struct {
     int row;      /* last screen row, informational */
     int line_id;  /* stable line identity, survives scrolling */
+    int x;        /* column offset inside the line */
     int kind;     /* VtElementKind */
     int id;
     int value;    /* progress %, enabled, expanded, active tab, slider */
@@ -74,9 +91,11 @@ typedef struct {
     char text[VT_MARK_TEXT];
     char url[VT_MARK_TEXT];
     char body[VT_MARK_TEXT];
+    char unit[16];              /* unidad opcional del sparkline (p. ej. ms) */
     char action[VT_MARK_TEXT];  /* acción genérica (OSC 9929) */
     uint32_t codepoints[VT_MARK_TEXT]; /* decoded UTF-8 codepoints */
     bool active;
+    VtStyle style;   /* colors/attributes chosen by the host (OSC 9932/9933) */
 } VtMark;
 
 typedef struct {
@@ -140,8 +159,12 @@ typedef struct {
     int last_progress_id;  /* barra creada más recientemente (id 0 en acciones) */
     int active_group;   /* panel visible: 0 = todos */
     int reg_group;      /* grupo asignado a los elementos que se registren */
+    int reg_x;          /* columna de los elementos que se registren */
+    VtStyle reg_style;  /* estilo pendiente para los elementos que se registren */
     int theme;          /* 0 auto, 1 claro, 2 oscuro */
     int edit_id;        /* EditText con el foco (0 = ninguno) */
+    int focus_index;    /* índice de mark enfocado por teclado (-1 = ninguno) */
+    bool focus_mode;    /* F6 activo: flechas/Tab/Enter controlan elementos */
     int action_row;     /* fila del elemento que originó la acción */
     int toast_id;
     int toast_top, toast_left, toast_w, toast_h;
@@ -156,6 +179,8 @@ typedef struct {
     bool link_host_dirty;
     void (*reply)(const char* data, size_t len, void* ctx);
     void* reply_ctx;
+    int spawn_fds[VT_MAX_SPAWN_FDS];
+    int spawn_count;
 
     /* Differential renderer state */
     VtCell shadow[VT_MAX_ROWS][VT_MAX_COLS];
@@ -164,6 +189,11 @@ typedef struct {
     bool cursor_visible_last;
     int cursor_shown_x, cursor_shown_y;
     bool dirty;
+
+    /* Reusable render output buffer (owned by Vt). */
+    char* render_buf;
+    size_t render_len;
+    size_t render_cap;
 
     /* Persistent parser state (sequences may be split across feed calls). */
     int state;
@@ -179,15 +209,18 @@ typedef struct {
 } Vt;
 
 void vt_init(Vt* vt, int rows, int cols);
+void vt_deinit(Vt* vt);
 void vt_resize(Vt* vt, int rows, int cols);
 void vt_feed(Vt* vt, const char* data, size_t len);
 void vt_tick(Vt* vt);
-char* vt_render(Vt* vt); /* malloc'd ANSI string; caller frees */
+const char* vt_render(Vt* vt); /* owned by Vt; valid until next render/deinit */
 void vt_scroll(Vt* vt, int delta);
 void vt_snap_to_bottom(Vt* vt); /* typing returns from scrollback to live screen */
 
 /* Test/debug accessors */
 bool vt_take_title(Vt* vt); /* consumes a pending host-title update */
+void vt_collect_spawn_fds(Vt* vt, int* fds, int* count, int max);
+void vt_drain_spawn_fds(Vt* vt);
 unsigned int vt_mouse_modes(const Vt* vt);
 bool vt_has_active_marks(const Vt* vt);
 bool vt_take_clipboard(Vt* vt, char* out, size_t cap);
@@ -197,6 +230,11 @@ void vt_modal_feed(Vt* vt, unsigned char c);
 void vt_modal_move(Vt* vt, int delta);  /* select: mueve la selección */
 bool vt_edit_active(const Vt* vt);
 void vt_edit_feed(Vt* vt, unsigned char c);
+bool vt_focus_active(const Vt* vt);
+void vt_focus_toggle(Vt* vt);
+bool vt_focus_step(Vt* vt, int delta);
+bool vt_focus_activate(Vt* vt);
+void vt_focus_clear(Vt* vt);
 int vt_element_at(const Vt* vt, int row, int col);
 bool vt_element_is_edit(const Vt* vt, int row, int col);
 bool vt_element_click(Vt* vt, int row, int col, int button);
@@ -208,5 +246,8 @@ bool vt_mark_active(const Vt* vt, int index);
 int vt_mark_row(const Vt* vt, int index);
 const char* vt_title(const Vt* vt);
 bool vt_bracketed_paste(const Vt* vt);
+
+/* Debug snapshot (malloc'd JSON; caller frees). */
+char* vt_dump_json(Vt* vt);
 
 #endif

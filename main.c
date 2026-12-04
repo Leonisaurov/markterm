@@ -19,6 +19,7 @@
 
 static bool quit_requested = false;
 static volatile sig_atomic_t resized = 1;
+static volatile sig_atomic_t dump_requested = 0;
 static int active_master_fd = -1;
 static bool mouse_capture = true;
 
@@ -29,6 +30,25 @@ static Vt vt;
 static void handle_winch(int signum) {
     (void)signum;
     resized = 1;
+}
+
+// SIGUSR1 vuelca el estado sin cerrar la sesión: el harness puede inspeccionar
+// la misma app después de cada interacción.
+static void handle_dump(int signum) {
+    (void)signum;
+    dump_requested = 1;
+}
+
+// signal() puede usar semántica de un solo disparo (el handler vuelve a
+// SIG_DFL tras la primera señal). Usar sigaction mantiene resize y volcado
+// funcionando durante toda la sesión.
+static void install_handler(int signum, void (*handler)(int)) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART;
+    (void)sigaction(signum, &sa, NULL);
 }
 
 typedef struct {
@@ -51,9 +71,9 @@ static void forward_to_child(char* forward, size_t* forward_len,
     *forward_len += len;
 }
 
-static void forward_mouse(Vt* vt, const char* seq, size_t len, int force_button,
+static void forward_mouse(Vt* v, const char* seq, size_t len, int force_button,
                           char* forward, size_t* forward_len) {
-    unsigned int modes = vt_mouse_modes(vt);
+    unsigned int modes = vt_mouse_modes(v);
     if ((modes & (VT_MOUSE_1000 | VT_MOUSE_1002 | VT_MOUSE_1003)) == 0) return;
     if (modes & VT_MOUSE_1006) {
         forward_to_child(forward, forward_len, seq, len);
@@ -77,9 +97,9 @@ static void vt_reply(const char* data, size_t len, void* ctx) {
 
 static void toggle_mouse_capture(void);
 
-static void process_input(Input* in, unsigned char c, Vt* vt,
+static void process_input(Input* in, unsigned char c, Vt* v,
                           char* forward, size_t* forward_len) {
-    if (c == 3 && !vt_modal_active(vt)) {
+    if (c == 3 && !vt_modal_active(v)) {
         quit_requested = true;
         return;
     }
@@ -87,8 +107,8 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
         if (in->mouse_bytes == 3) {
             unsigned char button = (unsigned char)(c - 32);
             in->mouse_button = button;
-            if (button == 64) vt_scroll(vt, 5);
-            else if (button == 65) vt_scroll(vt, -5);
+            if (button == 64) vt_scroll(v, 5);
+            else if (button == 65) vt_scroll(v, -5);
             if (button == 64 || button == 65) in->mouse_forward = false;
         } else if (in->mouse_bytes == 2) in->mouse_col = c - 32;
         else if (in->mouse_bytes == 1) in->mouse_row = c - 32;
@@ -98,13 +118,13 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
         in->mouse_bytes--;
         if (in->mouse_bytes == 0) {
             if (in->mouse_button == 0) {
-                vt_element_click(vt, in->mouse_row - 1, in->mouse_col - 1, 0);
+                vt_element_click(v, in->mouse_row - 1, in->mouse_col - 1, 0);
             }
             in->mouse_forward = false;
         }
         return;
     }
-    if (vt_modal_active(vt)) {
+    if (vt_modal_active(v)) {
         if (in->modal_esc) {
             if (in->len < sizeof(in->seq) - 1) in->seq[in->len++] = (char)c;
             if (c == '[' || c == 'O') {
@@ -127,12 +147,12 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
                 return;
             }
             if (in->modal_csi && c >= 0x40 && c <= 0x7e) {
-                if (c == 'A') vt_modal_move(vt, -1);  // flecha arriba
-                else if (c == 'B') vt_modal_move(vt, 1);  // flecha abajo
+                if (c == 'A') vt_modal_move(v, -1);  // flecha arriba
+                else if (c == 'B') vt_modal_move(v, 1);  // flecha abajo
                 return;
             }
-            vt_modal_feed(vt, 27);               // bare ESC cancels the modal
-            process_input(in, c, vt, forward, forward_len);
+            vt_modal_feed(v, 27);               // bare ESC cancels the modal
+            process_input(in, c, v, forward, forward_len);
             return;
         }
         if (c == 27) {
@@ -143,10 +163,10 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
             return;
         }
         if (in->paste) {
-            vt_modal_feed(vt, c);
+            vt_modal_feed(v, c);
             return;
         }
-        vt_modal_feed(vt, c);
+        vt_modal_feed(v, c);
         return;
     }
     if (in->in_esc) {
@@ -179,8 +199,8 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
                         int row = 0, col = 0, button = 0;
                         if (sscanf(in->seq, "\x1b[<%d;%d;%dM",
                                    &button, &col, &row) == 3) {
-                            if (!vt_element_is_edit(vt, row - 1, col - 1))
-                                vt_edit_feed(vt, 27);
+                            if (!vt_element_is_edit(v, row - 1, col - 1))
+                                vt_edit_feed(v, 27);
                         }
                     }
                     // no return: continúa el manejo normal de in_esc
@@ -191,8 +211,8 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
                 } else {
                     in->in_esc = false;
                     in->len = 0;
-                    vt_edit_feed(vt, 27);  // ESC suelto: cancela y reprocess
-                    process_input(in, c, vt, forward, forward_len);
+                    vt_edit_feed(v, 27);  // ESC suelto: cancela y reprocess
+                    process_input(in, c, v, forward, forward_len);
                     return;
                 }
             }
@@ -201,6 +221,31 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
                 in->in_esc = false;
                 in->len = 0;
                 return;
+            }
+            if (strcmp(in->seq, "\x1b[17~") == 0) {  // F6: foco de teclado
+                vt_focus_toggle(v);
+                in->in_esc = false;
+                in->len = 0;
+                return;
+            }
+            if (vt_focus_active(v)) {
+                // Flechas y Tab mueven el foco; el resto de secuencias VT
+                // sigue su curso normal (scroll, mouse, etc.).
+                if (strcmp(in->seq, "\x1b[A") == 0 ||
+                    strcmp(in->seq, "\x1b[D") == 0 ||
+                    strcmp(in->seq, "\x1b[Z") == 0) {
+                    (void)vt_focus_step(v, -1);
+                    in->in_esc = false;
+                    in->len = 0;
+                    return;
+                }
+                if (strcmp(in->seq, "\x1b[B") == 0 ||
+                    strcmp(in->seq, "\x1b[C") == 0) {
+                    (void)vt_focus_step(v, 1);
+                    in->in_esc = false;
+                    in->len = 0;
+                    return;
+                }
             }
             // PageUp/PageDown with any modifier: ESC[5~ / ESC[6~ /
             // ESC[5;2~ ... Otherwise the child shell treats them as history.
@@ -212,12 +257,12 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
             bool wheel_down = c == 'M' && strncmp(in->seq, "\x1b[<65", 5) == 0;
             bool x10_mouse = c == 'M' && strcmp(in->seq, "\x1b[M") == 0;
 
-            if (page_up || wheel_up) vt_scroll(vt, 5);
-            else if (page_down || wheel_down) vt_scroll(vt, -5);
+            if (page_up || wheel_up) vt_scroll(v, 5);
+            else if (page_down || wheel_down) vt_scroll(v, -5);
             else if (x10_mouse) {
                 in->mouse_bytes = 3;
                 in->mouse_forward =
-                    (vt_mouse_modes(vt) &
+                    (vt_mouse_modes(v) &
                      (VT_MOUSE_1000 | VT_MOUSE_1002 | VT_MOUSE_1003)) != 0;
                 if (in->mouse_forward) {
                     forward_to_child(forward, forward_len, in->seq, in->len);
@@ -225,16 +270,16 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
             } else if (c == 'M' && strncmp(in->seq, "\x1b[<", 3) == 0) {
                 int button = 0, col = 0, row = 0;
                 sscanf(in->seq + 3, "%d;%d;%d", &button, &col, &row);
-                if (vt_element_click(vt, row - 1, col - 1, button)) {
+                if (vt_element_click(v, row - 1, col - 1, button)) {
                     // Element consumed the click; no mouse report to the child.
                 } else {
-                    forward_mouse(vt, in->seq, in->len, -1, forward, forward_len);
+                    forward_mouse(v, in->seq, in->len, -1, forward, forward_len);
                 }
             } else if (c == 'm' && strncmp(in->seq, "\x1b[<", 3) == 0) {
                 // X10 has no release bit distinction: translate as button 3.
-                forward_mouse(vt, in->seq, in->len, 3, forward, forward_len);
+                forward_mouse(v, in->seq, in->len, 3, forward, forward_len);
             } else {
-                vt_snap_to_bottom(vt);
+                vt_snap_to_bottom(v);
                 if (strcmp(in->seq, "\x1b[200~") == 0) in->paste = true;
                 else if (strcmp(in->seq, "\x1b[201~") == 0) in->paste = false;
                 if (*forward_len + in->len < 4096) {
@@ -254,22 +299,35 @@ static void process_input(Input* in, unsigned char c, Vt* vt,
             if (in->len < sizeof(in->seq) - 1) in->seq[in->len++] = (char)c;
             return;
         }
-        vt_snap_to_bottom(vt);
+        vt_snap_to_bottom(v);
         if (*forward_len < 4096) forward[(*forward_len)++] = (char)c;
         return;
     }
     if (c == 27) {
         in->in_esc = true;
-        in->edit_esc = vt_edit_active(vt);
+        in->edit_esc = vt_edit_active(v);
         in->len = 0;
         if (in->len < sizeof(in->seq) - 1) in->seq[in->len++] = (char)c;
         return;
     }
-    if (vt_edit_active(vt)) {
-        vt_edit_feed(vt, c);
+    if (vt_edit_active(v)) {
+        vt_edit_feed(v, c);
         return;
     }
-    vt_snap_to_bottom(vt);
+    if (vt_focus_active(v)) {
+        if (c == '\r' || c == '\n') {
+            (void)vt_focus_activate(v);
+            return;
+        }
+        if (c == '\t') {
+            (void)vt_focus_step(v, 1);
+            return;
+        }
+        // Otra tecla abandona el modo foco y vuelve a la shell; así no se
+        // secuestra la escritura normal.
+        vt_focus_clear(v);
+    }
+    vt_snap_to_bottom(v);
     if (*forward_len < 4096) forward[(*forward_len)++] = (char)c;
 }
 
@@ -282,39 +340,77 @@ static void toggle_mouse_capture(void) {
     ti_write_all(STDOUT_FILENO, seq, strlen(seq));
 }
 
-static void draw(Vt* vt) {
-    char* frame = vt_render(vt);
+static void restore_host_terminal(bool have_term, int flags,
+                                  const struct termios* saved) {
+    if (!have_term) return;
+    if (flags >= 0) (void)fcntl(STDIN_FILENO, F_SETFL, flags);
+    (void)ti_tty_restore(STDIN_FILENO, saved);
+}
+
+static void draw(Vt* v) {
+    const char* frame = vt_render(v);
     if (frame != NULL) {
         size_t n = strlen(frame);
         if (n > 0) ti_write_all(STDOUT_FILENO, frame, n);
-        free(frame);
     }
 }
 
-int main(int argc, char** argv) {
-    if (argc > 1 && (strcmp(argv[1], "--version") == 0 ||
-                     strcmp(argv[1], "-V") == 0)) {
-        printf("markterm %s\n", MARKTERM_VERSION);
-        return 0;
+static void write_state(const char* path, Vt* v) {
+    if (path == NULL) return;
+    char* json = vt_dump_json(v);
+    if (json == NULL) return;
+    FILE* f = fopen(path, "w");
+    if (f != NULL) {
+        (void)fputs(json, f);
+        (void)fclose(f);
     }
-    if (argc > 1 && (strcmp(argv[1], "--help") == 0 ||
-                     strcmp(argv[1], "-h") == 0)) {
-        printf("Uso: markterm [--demo] [COMANDO [ARG...]]\n"
-               "Puente PTY que añade los escape codes <mark> y <hr>.\n"
-               "Opciones: -V/--version, -h/--help, --demo (mark + separador visibles)\n");
-        return 0;
-    }
+    free(json);
+}
 
-    bool demo = argc > 1 && strcmp(argv[1], "--demo") == 0;
-    int argi = demo ? 2 : 1;
+// El portapapeles puede originarse en salida del hijo o en un clic sobre un
+// enlace; por eso se vacía una vez por iteración, después de ambas entradas.
+static void flush_clipboard(Vt* v) {
+    char clip[256];
+    if (!vt_take_clipboard(v, clip, sizeof(clip))) return;
+    char buf[320];
+    int n = snprintf(buf, sizeof(buf), "\x1b]52;%s;%s\x07",
+                     v->clipboard_sel, clip);
+    if (n > 0) ti_write_all(STDOUT_FILENO, buf, (size_t)n);
+}
+
+int main(int argc, char** argv) {
+    bool demo = false;
+    bool dump_state = false;
+    const char* dump_path = NULL;
+    int argi = 1;
+    while (argi < argc) {
+        if (strcmp(argv[argi], "--version") == 0 || strcmp(argv[argi], "-V") == 0) {
+            printf("markterm %s\n", MARKTERM_VERSION);
+            return 0;
+        }
+        if (strcmp(argv[argi], "--help") == 0 || strcmp(argv[argi], "-h") == 0) {
+            printf("Uso: markterm [--demo] [--dump-state PATH] [COMANDO [ARG...]]\n"
+                   "Puente PTY que añade elementos interactivos sobre escape codes.\n"
+                   "Opciones: -V/--version, -h/--help, --demo, --dump-state PATH\n"
+                   "F6: foco de teclado (flechas/Tab, Enter activa).\n"
+                   "SIGUSR1 vuelca el estado a PATH sin salir.\n");
+            return 0;
+        }
+        if (strcmp(argv[argi], "--demo") == 0) { demo = true; argi++; continue; }
+        if (strcmp(argv[argi], "--dump-state") == 0) {
+            if (argi + 1 >= argc) { fprintf(stderr, "--dump-state requiere PATH\n"); return 2; }
+            dump_state = true; dump_path = argv[argi + 1]; argi += 2; continue;
+        }
+        break;
+    }
     bool wrapped_command = argc > argi;
 
     struct termios saved;
     bool have_term = ti_tty_raw(STDIN_FILENO, &saved) == 0;
-    int flags = 0;
+    int flags = -1;
     if (have_term) {
         flags = fcntl(STDIN_FILENO, F_GETFL, 0);
-        fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK);
+        if (flags >= 0) (void)fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK);
     }
 
     struct winsize win;
@@ -331,6 +427,7 @@ int main(int argc, char** argv) {
     ti_pty_options opts = {.termios = have_term ? &saved : NULL, .winsize = &win};
     if (ti_pty_open(&pty, &opts) == -1) {
         perror("ti_pty_open");
+        restore_host_terminal(have_term, flags, &saved);
         return EXIT_FAILURE;
     }
 
@@ -345,6 +442,8 @@ int main(int argc, char** argv) {
     }
     if (cmd == NULL) {
         fprintf(stderr, "markterm: sin memoria para los argumentos\n");
+        ti_pty_close(&pty);
+        restore_host_terminal(have_term, flags, &saved);
         return EXIT_FAILURE;
     }
     if (argc > argi) {
@@ -357,12 +456,16 @@ int main(int argc, char** argv) {
     }
     if (ti_pty_spawn(&pty, cmd) == -1) {
         perror("ti_pty_spawn");
+        free(cmd);
         ti_pty_close(&pty);
+        restore_host_terminal(have_term, flags, &saved);
         return EXIT_FAILURE;
     }
+    free(cmd);
     active_master_fd = pty.master;
     vt.reply_ctx = &pty.master;
-    signal(SIGWINCH, handle_winch);
+    install_handler(SIGWINCH, handle_winch);
+    install_handler(SIGUSR1, handle_dump);
 
     const char* speed_env = getenv("MARKTERM_SPEED");
     if (speed_env != NULL) {
@@ -416,20 +519,38 @@ int main(int argc, char** argv) {
             }
         }
 
-        struct pollfd fds[2];
-        fds[0].fd = child_gone ? -1 : pty.master;
-        fds[0].events = POLLIN;
-        fds[0].revents = 0;
-        fds[1].fd = STDIN_FILENO;
-        fds[1].events = POLLIN;
-        fds[1].revents = 0;
+        struct pollfd fds[2 + VT_MAX_SPAWN_FDS];
+        int nfds = 0;
+        fds[nfds].fd = child_gone ? -1 : pty.master;
+        fds[nfds].events = POLLIN;
+        fds[nfds].revents = 0;
+        int pty_idx = nfds++;
+        fds[nfds].fd = STDIN_FILENO;
+        fds[nfds].events = POLLIN;
+        fds[nfds].revents = 0;
+        int stdin_idx = nfds++;
+        int spawn_base = nfds;
+        int spawn_n = 0;
+        {
+            int sfds[VT_MAX_SPAWN_FDS];
+            vt_collect_spawn_fds(&vt, sfds, &spawn_n, VT_MAX_SPAWN_FDS);
+            for (int i = 0; i < spawn_n; i++) {
+                fds[nfds].fd = sfds[i];
+                fds[nfds].events = POLLIN;
+                fds[nfds].revents = 0;
+                nfds++;
+            }
+        }
 
         // No animation: sleep until real input arrives instead of waking
         // 40 times a second. With a running mark, poll at the tick rate.
-        int ret = poll(fds, 2, vt_has_active_marks(&vt) ? 25 : 1000);
+        int ret = poll(fds, (nfds_t)nfds, vt_has_active_marks(&vt) ? 25 : 1000);
         if (ret == -1 && errno != EINTR) break;
 
-        if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+        /* Spawned actions (curl helpers, etc.) pipe OSC back to markterm. */
+        vt_drain_spawn_fds(&vt);
+
+        if (fds[pty_idx].revents & (POLLIN | POLLHUP | POLLERR)) {
             ssize_t n = read(pty.master, buffer, sizeof(buffer));
             if (n > 0) {
                 vt_feed(&vt, buffer, (size_t)n);
@@ -445,15 +566,6 @@ int main(int argc, char** argv) {
                 if (vt_take_link_host(&vt, link, sizeof(link))) {
                     ti_write_all(STDOUT_FILENO, link, strlen(link));
                 }
-                char clip[256];
-                if (vt_take_clipboard(&vt, clip, sizeof(clip))) {
-                    char clip_buf[320];
-                    int len = snprintf(clip_buf, sizeof(clip_buf),
-                                       "\x1b]52;%s;%s\x07", vt.clipboard_sel, clip);
-                    if (len > 0) {
-                        ti_write_all(STDOUT_FILENO, clip_buf, (size_t)len);
-                    }
-                }
             } else if (n == 0 || (n < 0 && errno != EINTR)) {
                 if (vt_has_active_marks(&vt) && !child_gone) {
                     child_gone = true;
@@ -463,7 +575,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (fds[1].revents & (POLLIN | POLLHUP | POLLERR)) {
+        if (fds[stdin_idx].revents & (POLLIN | POLLHUP | POLLERR)) {
             ssize_t n = read(STDIN_FILENO, buffer, sizeof(buffer));
             if (n > 0) {
                 for (ssize_t i = 0; i < n; i++) {
@@ -479,7 +591,15 @@ int main(int argc, char** argv) {
             }
         }
 
+        flush_clipboard(&vt);
+
+        (void)spawn_base; (void)spawn_n;
         if (quit_requested) break;
+
+        if (dump_requested) {
+            dump_requested = 0;
+            if (dump_state) write_state(dump_path, &vt);
+        }
 
         // One render per iteration; vt_render emits only changed cells.
         vt_tick(&vt);
@@ -509,10 +629,9 @@ int main(int argc, char** argv) {
     const char* leave = "\x1b[?1049l\x1b[0m\x1b[u\x1b[?25h";
     ti_write_all(STDOUT_FILENO, leave, strlen(leave));
     ti_pty_close(&pty);
-    if (have_term) {
-        fcntl(STDIN_FILENO, F_SETFL, flags);
-        ti_tty_restore(STDIN_FILENO, &saved);
-    }
+    if (dump_state) write_state(dump_path, &vt);
+    restore_host_terminal(have_term, flags, &saved);
+    vt_deinit(&vt);
     active_master_fd = -1;
     return WIFEXITED(status) ? WEXITSTATUS(status) : 0;
 }

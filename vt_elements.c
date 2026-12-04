@@ -1,0 +1,1415 @@
+#include "vt_internal.h"
+
+/* From vt_core.c */
+void mark_dirty(Vt* vt, int row);
+void mark_dirty_for_line(Vt* vt, int line_id);
+void erase(Vt* vt, int r1, int r2, int c1, int c2);
+int insert_blank_lines(Vt* vt, int at, int count);
+int delete_lines(Vt* vt, int at, int count);
+void write_text_row(Vt* vt, int r, const char* text, uint16_t attr);
+void blank_cell(Vt* vt, VtCell* cell);
+int next_free_id(Vt* vt);
+
+/* From vt_core.c */
+void scroll_region(Vt* vt, int count, bool up);
+int split_fields(char* s, char sep, char** out, int max);
+int toast_expiry(Vt* vt, int ticks);
+void dirty_modal_rows(Vt* vt);
+
+/* From vt_parser.c */
+void reply(Vt* vt, const char* data, size_t len);
+
+
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+
+static bool details_expand(Vt* vt, VtMark* m);
+static void details_collapse(Vt* vt, VtMark* m);
+static void details_refresh(Vt* vt, VtMark* m);
+
+int next_free_id(Vt* vt) {
+    int id = vt->next_auto_id;
+    if (vt->next_auto_id < INT_MAX) vt->next_auto_id++;
+    while (find_element(vt, id) != NULL) {
+        if (vt->next_auto_id < INT_MAX) id = vt->next_auto_id++;
+        else if (id > 1) id--;  /* saturado: busca hacia abajo, sin desbordar */
+        else return -1;         /* no hay id libre */
+    }
+    return id;
+}
+
+void show_event_ex(Vt* vt, int line_id, const char* text,
+                          int start_col, bool force);
+
+void mark_dirty(Vt* vt, int row) {
+    if (row >= 0 && row < VT_MAX_ROWS) vt->dirty_rows[row] = true;
+}
+
+void set_mark(Vt* vt, const char* text) {
+    for (int i = 0; i < VT_MAX_MARKS; i++) {
+        VtMark* m = &vt->marks[i];
+        if (!m->active) {
+            memset(m, 0, sizeof(*m));
+            m->row = vt->cy;
+            m->line_id = vt->line_ids[vt->cy];
+            m->x = vt->reg_x;
+            m->group = vt->reg_group;
+            inherit_style(m, &vt->reg_style);
+            m->kind = EL_MARK;
+            mark_dirty(vt, vt->cy);
+            m->pos = 0;
+            m->cps = vt->default_cps > 0 ? vt->default_cps : 8;
+            m->accum = 0;
+            size_t bytes = strlen(text);
+            if (bytes >= VT_MARK_TEXT) bytes = VT_MARK_TEXT - 1;
+            memcpy(m->text, text, bytes);
+            m->text[bytes] = '\0';
+            m->len = decode_utf8(m->text, m->codepoints, VT_MARK_TEXT);
+            m->active = true;
+            return;
+        }
+    }
+}
+
+VtMark* alloc_element(Vt* vt, int kind, int id) {
+    for (int i = 0; i < VT_MAX_MARKS; i++) {
+        VtMark* m = &vt->marks[i];
+        if (!m->active) {
+            memset(m, 0, sizeof(*m));
+            m->row = vt->cy;
+            m->line_id = vt->line_ids[vt->cy];
+            m->x = vt->reg_x;
+            m->kind = kind;
+            m->id = id;
+            m->group = vt->reg_group;
+            inherit_style(m, &vt->reg_style);
+            m->value = 1;
+            m->active = true;
+            mark_dirty(vt, vt->cy);
+            return m;
+        }
+    }
+    return NULL;
+}
+
+void set_element_text(VtMark* m, const char* text) {
+    size_t n = strlen(text);
+    if (n >= VT_MARK_TEXT) n = VT_MARK_TEXT - 1;
+    memcpy(m->text, text, n);
+    m->text[n] = '\0';
+    m->len = decode_utf8(m->text, m->codepoints, VT_MARK_TEXT);
+}
+
+VtMark* find_element(Vt* vt, int id) {
+    for (int i = 0; i < VT_MAX_MARKS; i++) {
+        if (vt->marks[i].active && vt->marks[i].id == id) return &vt->marks[i];
+    }
+    return NULL;
+}
+
+void set_separator(Vt* vt) {
+    for (int i = 0; i < VT_MAX_MARKS; i++) {
+        VtMark* m = &vt->marks[i];
+        if (!m->active) {
+            memset(m, 0, sizeof(*m));
+            m->row = vt->cy;
+            m->line_id = vt->line_ids[vt->cy];
+            m->kind = EL_HR;
+            inherit_style(m, &vt->reg_style);
+            mark_dirty(vt, vt->cy);
+            m->active = true;
+            return;
+        }
+    }
+}
+
+void clear_marks(Vt* vt) {
+    for (int m = 0; m < VT_MAX_MARKS; m++) {
+        if (!vt->marks[m].active) continue;
+        mark_dirty_for_line(vt, vt->marks[m].line_id);
+        vt->marks[m].active = false;
+    }
+    vt->focus_mode = false;
+    vt->focus_index = -1;
+}
+
+void clear_marks_on_row(Vt* vt, int row) {
+    int line_id = vt->line_ids[row];
+    for (int m = 0; m < VT_MAX_MARKS; m++) {
+        if (vt->marks[m].active && vt->marks[m].line_id == line_id) {
+            vt->marks[m].active = false;
+            mark_dirty(vt, vt->marks[m].row);
+        }
+    }
+}
+
+bool vt_has_active_marks(const Vt* vt) {
+    for (int i = 0; i < VT_MAX_MARKS; i++) {
+        if (vt->marks[i].active) return true;
+    }
+    return false;
+}
+
+bool vt_take_clipboard(Vt* vt, char* out, size_t cap) {
+    if (!vt->clipboard_dirty) return false;
+    vt->clipboard_dirty = false;
+    if (cap == 0) return true;
+    size_t n = strlen(vt->clipboard);
+    if (n >= cap) n = cap - 1;
+    memcpy(out, vt->clipboard, n);
+    out[n] = '\0';
+    return true;
+}
+
+static void copy_to_clipboard(Vt* vt, const char* text) {
+    size_t n = strlen(text);
+    if (n >= sizeof(vt->clipboard)) n = sizeof(vt->clipboard) - 1;
+    memcpy(vt->clipboard, text, n);
+    vt->clipboard[n] = '\0';
+    (void)snprintf(vt->clipboard_sel, sizeof(vt->clipboard_sel), "c");
+    vt->clipboard_dirty = true;
+}
+
+// Lee una serie "12,18,30" y conserva las últimas VT_SPARK_MAX muestras.
+// Devuelve cuántas quedaron en out; los valores se recortan a [0, 1000000].
+int sparkline_read(const char* text, int* out, int cap) {
+    if (text == NULL || out == NULL || cap <= 0) return 0;
+    int count = 0;
+    const char* p = text;
+    while (*p != '\0') {
+        while (*p == ',' || isspace((unsigned char)*p)) p++;
+        if (*p == '\0') break;
+        char* end = NULL;
+        long value = strtol(p, &end, 10);
+        if (end == p) break;
+        if (value < 0) value = 0;
+        if (value > 1000000L) value = 1000000L;
+        int sample = (int)value;
+        if (count < cap) out[count++] = sample;
+        else {
+            memmove(out, out + 1, (size_t)(cap - 1) * sizeof(out[0]));
+            out[cap - 1] = sample;
+        }
+        p = end;
+        while (isspace((unsigned char)*p)) p++;
+        if (*p == ',') p++;
+        else if (*p != '\0') break;
+    }
+    return count;
+}
+
+int sparkline_level(int value, int max) {
+    if (max <= 0) max = 100;
+    if (value < 0) value = 0;
+    if (value > max) value = max;
+    int level = (value * 7 + max / 2) / max;
+    if (level < 0) level = 0;
+    if (level > 7) level = 7;
+    return level;
+}
+
+static void sparkline_store(VtMark* m, const int* values, int count, int max) {
+    if (max < 1) max = 100;
+    size_t used = 0;
+    int stored = 0;
+    m->body[0] = '\0';
+    for (int i = 0; i < count; i++) {
+        int value = values[i];
+        if (value < 0) value = 0;
+        if (value > max) value = max;
+        char digital[24];
+        int n = snprintf(digital, sizeof(digital), "%d", value);
+        if (n <= 0) continue;
+        size_t extra = (stored > 0 ? 1u : 0u) + (size_t)n;
+        if (used + extra >= sizeof(m->body)) break;
+        if (stored > 0) m->body[used++] = ',';
+        memcpy(m->body + used, digital, (size_t)n);
+        used += (size_t)n;
+        stored++;
+    }
+    m->body[used] = '\0';
+    m->max = max;
+    m->value = stored > 0 ? values[stored - 1] : 0;
+    if (m->value < 0) m->value = 0;
+    if (m->value > max) m->value = max;
+}
+
+void sparkline_set(VtMark* m, const char* values, int max) {
+    int parsed[VT_SPARK_MAX];
+    int count = sparkline_read(values, parsed, VT_SPARK_MAX);
+    sparkline_store(m, parsed, count, max);
+}
+
+bool sparkline_push(VtMark* m, int value) {
+    int values[VT_SPARK_MAX];
+    int count = sparkline_read(m->body, values, VT_SPARK_MAX);
+    int max = m->max > 0 ? m->max : 100;
+    if (count >= VT_SPARK_MAX) {
+        memmove(values, values + 1, (size_t)(VT_SPARK_MAX - 1) * sizeof(values[0]));
+        count = VT_SPARK_MAX - 1;
+    }
+    values[count++] = value;
+    sparkline_store(m, values, count, max);
+    return true;
+}
+
+void sparkline_suffix(const VtMark* m, char* out, size_t cap) {
+    if (out == NULL || cap == 0) return;
+    if (m->unit[0] != '\0')
+        snprintf(out, cap, "%d%s", m->value, m->unit);
+    else
+        snprintf(out, cap, "%d%%", pct_of(m->value, m->max));
+}
+
+void show_event(Vt* vt, int line_id, const char* text, int start_col) {
+    show_event_ex(vt, line_id, text, start_col, false);
+}
+
+void show_event_ex(Vt* vt, int line_id, const char* text,
+                          int start_col, bool force) {
+    (void)start_col;
+    if (!vt->events_enabled && !force) return;
+    int row = -1;
+    for (int r = 0; r < vt->rows; r++) {
+        if (line_id_at(vt, r) == line_id) { row = r; break; }
+    }
+    if (row < 0) return;
+
+    uint32_t glyphs[VT_MARK_TEXT];
+    int count = decode_utf8(text, glyphs, VT_MARK_TEXT);
+    int col = count < vt->cols ? vt->cols - count - 1 : 0;
+    VtCell* cells = vt->in_alt ? vt->alt[row] : vt->cells[row];
+
+    // Clear from the start of the previous event as well: a shorter event
+    // must not leave the tail of a longer one behind.
+    int from = (vt->event_line[row] == line_id && vt->event_start[row] >= 0)
+                   ? vt->event_start[row] : col;
+    if (from > col) from = col;
+    for (int c = from; c < vt->cols; c++) clear_cell(&cells[c]);
+
+    for (int k = 0; k < count && col + k < vt->cols; k++) {
+        blank_cell(vt, &cells[col + k]);
+        cells[col + k].cp = glyphs[k];
+        cells[col + k].attr |= VT_ATTR_BOLD;
+    }
+    vt->event_start[row] = col;
+    vt->event_line[row] = line_id;
+    mark_dirty(vt, row);
+    vt->dirty = true;
+}
+
+void announce_link(Vt* vt, const char* url, const char* label) {
+    (void)label;
+    // Registra el hipervínculo en el terminal anfitrión pero sin pintar
+    // la etiqueta: si no, el host la dibuja sobre la línea del componente.
+    const size_t overhead = 12;
+    size_t room = sizeof(vt->link_host) - 1 - overhead;
+    size_t ulen = strlen(url);
+    if (ulen > room) ulen = room;
+    int n = snprintf(vt->link_host, sizeof(vt->link_host),
+                     "\x1b]8;;%.*s\x07\x1b]8;;\x07", (int)ulen, url);
+    if (n > 0) vt->link_host_dirty = true;
+}
+
+VtMark* place_inline_element(Vt* vt, int kind, int id) {
+    int at = vt->action_row > 0 ? vt->action_row : vt->cy;
+    if (at < 0 || at >= vt->rows) at = vt->cy;
+    if (at + 1 >= vt->rows) {
+        scroll_region(vt, 1, true);
+        at = vt->rows - 2;
+    }
+    if (insert_blank_lines(vt, at, 1) <= 0) return NULL;
+    VtMark* m = alloc_element(vt, kind, id);
+    if (m == NULL) return NULL;
+    // El elemento creado pertenece al mismo panel que lo originó.
+    if (vt->action_row >= 0 && vt->action_row < vt->rows) {
+        int src_line = vt->line_ids[vt->action_row];
+        for (int i = 0; i < VT_MAX_MARKS; i++) {
+            if (!vt->marks[i].active || vt->marks[i].line_id != src_line) continue;
+            if (vt->marks[i].group != 0) m->group = vt->marks[i].group;
+            break;
+        }
+    }
+    m->row = at + 1;
+    m->line_id = vt->line_ids[at + 1];
+    mark_dirty(vt, at + 1);
+    return m;
+}
+
+static void badge_upsert(Vt* vt, int id, const char* text, const char* action) {
+    VtMark* m = find_element(vt, id);
+    if (m == NULL || m->kind != EL_BADGE) {
+        /* create as inline element on its own line, stable */
+        for (int i = 0; i < VT_MAX_MARKS; i++) {
+            VtMark* mm = &vt->marks[i];
+            if (!mm->active) {
+                memset(mm, 0, sizeof(*mm));
+                mm->row = vt->cy;
+                mm->line_id = vt->line_ids[vt->cy];
+                mm->x = vt->reg_x;
+                mm->kind = EL_BADGE;
+                mm->id = id;
+                mm->group = vt->reg_group;
+                inherit_style(mm, &vt->reg_style);
+                mm->value = 1;
+                mm->active = true;
+                m = mm;
+                break;
+            }
+        }
+        if (m == NULL) return;
+    }
+    set_element_text(m, text ? text : "");
+    if (action != NULL) {
+        size_t len = strlen(action);
+        if (len >= sizeof(m->body)) len = sizeof(m->body) - 1;
+        memcpy(m->body, action, len);
+        m->body[len] = '\0';
+    }
+    mark_dirty_for_line(vt, m->line_id);
+    vt->dirty = true;
+}
+
+void run_single_action(Vt* vt, VtMark* action_mark, char* action) {
+    // Compatibilidad con la sintaxis original progress:id:delta.
+    if (strncmp(action, "progress:", 9) == 0) {
+        int id = 0, delta = 0;
+        sscanf(action + 9, "%d:%d", &id, &delta);
+        VtMark* bar = find_element(vt, id);
+        if (bar != NULL && bar->kind == EL_PROGRESS) {
+            int value = bar->value + delta;
+            if (value < 0) value = 0;
+            if (value > 100) value = 100;
+            bar->value = value;
+            mark_dirty_for_line(vt, bar->line_id);
+            vt->dirty = true;
+        }
+        return;
+    }
+
+    char* f[5];
+    int n = split_fields(action, '|', f, 5);
+    if (strcmp(f[0], "theme") == 0 && n > 1) {
+        int t = strcmp(f[1], "sel") == 0 ? vt->modal_sel : atoi(f[1]);
+        if (t < 0) t = 0;
+        if (t > 2) t = 2;
+        if (vt->theme != t) {
+            vt->theme = t;
+            for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
+            vt->dirty = true;
+        }
+    } else if (strcmp(f[0], "style") == 0 && n > 4) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        VtStyle next;
+        char* fields[3] = {f[2], f[3], f[4]};
+        if (m != NULL && parse_style_fields(fields, &next)) {
+            merge_style(&m->style, &next);
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strcmp(f[0], "radio") == 0 && n > 2) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && m->kind == EL_RADIO) {
+            m->value = atoi(f[2]);
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strcmp(f[0], "meteradd") == 0 && n > 2) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && m->kind == EL_METER) {
+            m->value += atoi(f[2]);
+            if (m->value < 0) m->value = 0;
+            if (m->value > m->max) m->value = m->max;
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strcmp(f[0], "meter") == 0 && n > 2) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && m->kind == EL_METER) {
+            m->value = atoi(f[2]);
+            if (m->value < 0) m->value = 0;
+            if (m->value > m->max) m->value = m->max;
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strcmp(f[0], "sparkpush") == 0 && n > 2) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && m->kind == EL_SPARKLINE) {
+            sparkline_push(m, atoi(f[2]));
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strcmp(f[0], "sparkset") == 0 && n > 2) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && m->kind == EL_SPARKLINE) {
+            sparkline_set(m, f[2], m->max);
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strcmp(f[0], "badge") == 0 && n > 2) {
+        badge_upsert(vt, n > 1 ? atoi(f[1]) : 0, f[2], n > 3 ? f[3] : NULL);
+    } else if (strcmp(f[0], "group") == 0 && n > 1) {
+        int g = atoi(f[1]);
+        if (g < 0) g = 0;
+        if (g > 100) g = 100;
+        vt->active_group = g;
+        for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
+        vt->dirty = true;
+    } else if (strcmp(f[0], "progress") == 0 && n > 2) {
+        // id 0 = la barra más cercana encima del botón que ejecuta la acción.
+        // Así cada toolbar mueve su propia barra sin conocer el id asignado.
+        int id = atoi(f[1]);
+        VtMark* bar = NULL;
+        if (id == 0) {
+            int best = INT_MIN;
+            for (int i = 0; i < VT_MAX_MARKS; i++) {
+                VtMark* p = &vt->marks[i];
+                if (!p->active || p->kind != EL_PROGRESS) continue;
+                if (p->row <= vt->action_row && p->row > best) {
+                    best = p->row;
+                    bar = p;
+                }
+            }
+            if (bar == NULL) bar = find_element(vt, vt->last_progress_id);
+        } else {
+            bar = find_element(vt, id);
+        }
+        if (bar != NULL && bar->kind == EL_PROGRESS) {
+            int value = bar->value + atoi(f[2]);
+            if (value < 0) value = 0;
+            if (value > 100) value = 100;
+            bar->value = value;
+            mark_dirty_for_line(vt, bar->line_id);
+            vt->dirty = true;
+        }
+    } else if ((strcmp(f[0], "dialog") == 0 || strcmp(f[0], "input") == 0) && n > 2) {
+        // A modal is an overlay, not a line of output: advancing the VT row
+        // here would leave the host cursor one line below the shell prompt.
+        int kind = strcmp(f[0], "dialog") == 0 ? EL_DIALOG : EL_INPUT;
+        VtMark* m = alloc_element(vt, kind, atoi(f[1]));
+        if (m != NULL) {
+            set_element_text(m, f[2]);
+            vt->modal_active = true;
+            vt->modal_id = m->id;
+            vt->modal_kind = kind;
+            snprintf(vt->modal_prompt, sizeof(vt->modal_prompt), "%s", m->text);
+            vt->modal_value[0] = '\0';
+            vt->modal_len = 0;
+            dirty_modal_rows(vt);
+        }
+    } else if (strcmp(f[0], "details") == 0 && n > 3) {
+        VtMark* m = place_inline_element(vt, EL_DETAILS, atoi(f[1]));
+        if (m == NULL) return;
+        set_element_text(m, f[2]);
+        size_t len = strlen(f[3]);
+        if (len >= sizeof(m->body)) len = sizeof(m->body) - 1;
+        memcpy(m->body, f[3], len);
+        m->body[len] = '\0';
+        m->value = 0;
+    } else if (strcmp(f[0], "link") == 0 && n > 2) {
+        VtMark* m = place_inline_element(vt, EL_LINK, 0);
+        if (m != NULL) {
+            size_t len = strlen(f[1]);
+            if (len >= sizeof(m->url)) len = sizeof(m->url) - 1;
+            memcpy(m->url, f[1], len);
+            m->url[len] = '\0';
+            set_element_text(m, f[2]);
+            announce_link(vt, m->url, m->text);
+        }
+    } else if (strcmp(f[0], "mark") == 0 && n > 1) {
+        VtMark* m = place_inline_element(vt, EL_MARK, 0);
+        if (m != NULL) {
+            set_element_text(m, f[1]);
+            m->pos = 0;
+            m->cps = vt->default_cps > 0 ? vt->default_cps : 8;
+        }
+    } else if (strcmp(f[0], "hr") == 0) {
+        place_inline_element(vt, EL_HR, 0);
+    } else if (strcmp(f[0], "check") == 0 && n > 1) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && m->kind == EL_CHECKBOX) {
+            m->value = m->value ? 0 : 1;
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strcmp(f[0], "slider") == 0 && n > 2) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && m->kind == EL_SLIDER) {
+            m->value += atoi(f[2]);
+            if (m->value < 0) m->value = 0;
+            if (m->value > m->max) m->value = m->max;
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strcmp(f[0], "tab") == 0 && n > 2) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && m->kind == EL_TABS) {
+            m->value = atoi(f[2]);
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strcmp(f[0], "row") == 0 && n > 2) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && m->kind == EL_TABLE) {
+            m->value = atoi(f[2]);
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strcmp(f[0], "body") == 0 && n > 2) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL) {
+            size_t len = strlen(f[2]);
+            if (len >= sizeof(m->body)) len = sizeof(m->body) - 1;
+            memcpy(m->body, f[2], len);
+            m->body[len] = '\0';
+            if (m->kind == EL_DETAILS) details_refresh(vt, m);
+            else { mark_dirty_for_line(vt, m->line_id); vt->dirty = true; }
+        }
+    } else if (strcmp(f[0], "details") == 0 && n > 2) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && m->kind == EL_DETAILS) {
+            int want = atoi(f[2]) ? 1 : 0;
+            if (want && !m->value) details_expand(vt, m);
+            else if (!want && m->value) details_collapse(vt, m);
+        }
+    } else if (strcmp(f[0], "append") == 0 && n > 2) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && (m->kind == EL_DETAILS || m->kind == EL_MARK || m->kind == EL_EDIT || m->kind == EL_TABLE)) {
+            size_t cur = strlen(m->body);
+            size_t add = strlen(f[2]);
+            if (cur + add + 2 < sizeof(m->body)) {
+                if (cur > 0) { m->body[cur++] = '~'; }
+                memcpy(m->body + cur, f[2], add);
+                m->body[cur + add] = '\0';
+                if (m->kind == EL_DETAILS) m->max++;
+                mark_dirty_for_line(vt, m->line_id);
+                vt->dirty = true;
+            }
+        }
+    } else if (strcmp(f[0], "text") == 0 && n > 2) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && (m->kind == EL_EDIT || m->kind == EL_BADGE || m->kind == EL_MARK)) {
+            set_element_text(m, f[2]);
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strcmp(f[0], "spawn") == 0 && n > 1) {
+        /* spawn|<shell command> - runs detached. %v = element text, %i = element id */
+        char cmd[512];
+        const char* src = f[1];
+        size_t j = 0;
+        for (size_t i = 0; src[i] && j + 1 < sizeof(cmd); i++) {
+        if (src[i] == '%' && src[i+1] == 'v') {
+            if (src[i+2] >= '0' && src[i+2] <= '9') {
+                int eid = 0; size_t k = i+2;
+                while (src[k] >= '0' && src[k] <= '9') { eid = eid*10 + (src[k]-'0'); k++; }
+                VtMark* em = find_element(vt, eid);
+                const char* val = "";
+                if (em) {
+                    if (em->kind == EL_EDIT) val = em->body;
+                    else if (em->text[0]) val = em->text;
+                    else val = em->body;
+                }
+                size_t vl = strlen(val);
+                if (j + vl < sizeof(cmd)) { memcpy(cmd+j, val, vl); j += vl; }
+                i = k - 1;
+            } else {
+                const char* val = (action_mark && action_mark->text[0]) ? action_mark->text : "";
+                size_t vl = strlen(val);
+                if (j + vl < sizeof(cmd)) { memcpy(cmd+j, val, vl); j += vl; }
+                i++;
+            }
+            } else if (src[i] == '%' && src[i+1] == 'i') {
+                char ibuf[16]; int il = snprintf(ibuf, sizeof(ibuf), "%d", action_mark ? action_mark->id : 0);
+                if (il > 0 && j + (size_t)il < sizeof(cmd)) { memcpy(cmd+j, ibuf, (size_t)il); j += (size_t)il; }
+                i++;
+            } else {
+                cmd[j++] = src[i];
+            }
+        }
+        cmd[j] = '\0';
+        int pfd[2];
+        if (pipe(pfd) == 0) {
+            pid_t pid = fork();
+            if (pid == 0) {
+                close(pfd[0]);
+                dup2(pfd[1], STDOUT_FILENO);
+                dup2(pfd[1], STDERR_FILENO);
+                if (pfd[1] > 2) close(pfd[1]);
+                setsid();
+                execl("/bin/sh", "sh", "-c", cmd, (char*)NULL);
+                _exit(127);
+            }
+            close(pfd[1]);
+            if (pid > 0) {
+                int flags = fcntl(pfd[0], F_GETFL, 0);
+                if (flags >= 0) fcntl(pfd[0], F_SETFL, flags | O_NONBLOCK);
+                if (vt->spawn_count < VT_MAX_SPAWN_FDS) vt->spawn_fds[vt->spawn_count++] = pfd[0];
+                else close(pfd[0]);
+            } else {
+                close(pfd[0]);
+            }
+        }
+    } else if (strcmp(f[0], "toast") == 0 && n > 1) {
+        VtMark* m = alloc_element(vt, EL_TOAST, 0);
+        if (m != NULL) {
+            set_element_text(m, f[1]);
+            int ticks = n > 2 ? atoi(f[2]) : 40;
+            int tid = next_free_id(vt);
+            if (tid < 0) { m->active = false; return; }
+            m->id = tid;
+            m->expiry = toast_expiry(vt, ticks);
+            vt->toast_id = m->id;
+            for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
+            vt->dirty = true;
+        }
+    } else if (strcmp(f[0], "select") == 0 && n > 1) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && m->kind == EL_SELECT) {
+            vt->modal_active = true;
+            vt->modal_id = m->id;
+            vt->modal_kind = EL_SELECT;
+            snprintf(vt->modal_prompt, sizeof(vt->modal_prompt), "%s", m->text);
+            vt->modal_sel = m->value;
+            dirty_modal_rows(vt);
+        }
+    } else if (strcmp(f[0], "close") == 0 && n > 1) {
+        int id = atoi(f[1]);
+        VtMark* m = find_element(vt, id);
+        if (m != NULL) {
+            mark_dirty_for_line(vt, m->line_id);
+            m->active = false;
+        }
+        if (vt->modal_active && vt->modal_id == id) {
+            // A closed modal must stop capturing the keyboard.
+            vt->modal_active = false;
+            vt->modal_value[0] = '\0';
+            vt->modal_len = 0;
+            dirty_modal_rows(vt);
+        }
+    }
+}
+
+void run_action(Vt* vt, VtMark* m, const char* action);
+void run_single_action(Vt* vt, VtMark* action_mark, char* action);
+
+void run_action(Vt* vt, VtMark* m, const char* action) {
+    if (action == NULL || action[0] == '\0') return;
+    char buffer[VT_MARK_TEXT];
+    size_t n = 0;
+    for (size_t i = 0; action[i] != '\0' && n + 1 < sizeof(buffer); i++) {
+        if (action[i] == '\\' && action[i + 1] == '+') {
+            buffer[n++] = '\x01';
+            i++;
+        } else {
+            buffer[n++] = action[i];
+        }
+    }
+    buffer[n] = '\0';
+
+    char* current = buffer;
+    while (current != NULL) {
+        char* next = strchr(current, '+');
+        if (next != NULL) *next++ = '\0';
+        for (char* p = current; *p != '\0'; p++) {
+            if (*p == '\x01') *p = '+';
+        }
+        run_single_action(vt, m, current);
+        current = next;
+    }
+}
+
+static bool details_expand(Vt* vt, VtMark* m) {
+    if (vt->view != 0) {
+        vt->view = 0;
+        for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
+        vt->dirty = true;
+    }
+    int row = -1;
+    for (int r = 0; r < vt->rows; r++) {
+        if (line_id_at(vt, r) == m->line_id) { row = r; break; }
+    }
+    if (row < 0) return false;
+    int count = 1;
+    for (const char* p = m->body; *p != '\0'; p++) if (*p == '~') count++;
+    int room = vt->rows - 1 - row;
+    if (count > room) {
+        int need = count - room;
+        scroll_region(vt, need, true);
+        row -= need;
+        if (row < 0) row = 0;
+    }
+    int inserted = insert_blank_lines(vt, row, count);
+    if (inserted <= 0) return false;
+    const char* part = m->body;
+    for (int i = 0; part != NULL && i < inserted; i++) {
+        const char* end = strchr(part, '~');
+        size_t len = end != NULL ? (size_t)(end - part) : strlen(part);
+        char text[VT_MARK_TEXT];
+        if (len >= sizeof(text)) len = sizeof(text) - 1;
+        memcpy(text, part, len);
+        text[len] = '\0';
+        write_text_row(vt, row + 1 + i, text, VT_ATTR_DEF_FG | VT_ATTR_DEF_BG | VT_ATTR_BOLD);
+        part = end != NULL ? end + 1 : NULL;
+    }
+    m->max = inserted;
+    m->value = 1;
+    mark_dirty_for_line(vt, m->line_id);
+    vt->dirty = true;
+    return true;
+}
+
+static void details_collapse(Vt* vt, VtMark* m) {
+    if (!m->value) return;
+    if (vt->view != 0) {
+        vt->view = 0;
+        for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
+        vt->dirty = true;
+    }
+    int row = -1;
+    for (int r = 0; r < vt->rows; r++) {
+        if (line_id_at(vt, r) == m->line_id) { row = r; break; }
+    }
+    if (row < 0) { m->max = 0; m->value = 0; return; }
+    delete_lines(vt, row, m->max);
+    m->max = 0;
+    m->value = 0;
+    mark_dirty_for_line(vt, m->line_id);
+    vt->dirty = true;
+}
+
+static void details_refresh(Vt* vt, VtMark* m) {
+    if (m == NULL || m->kind != EL_DETAILS) return;
+    bool was_open = m->value != 0;
+    bool has_content = m->body[0] != '\0' && strcmp(m->body, "(sin peticiones)") != 0;
+    if (was_open) details_collapse(vt, m);
+    if (was_open || has_content) details_expand(vt, m);
+    else { mark_dirty_for_line(vt, m->line_id); vt->dirty = true; }
+}
+bool vt_element_click(Vt* vt, int row, int col, int button) {
+    if (button != 0) return false;
+    if (overlay_click(vt, row, col)) return true;
+    vt->action_row = row;
+    int idx = vt_element_at(vt, row, col);
+    if (idx < 0) return false;
+    VtMark* m = &vt->marks[idx];
+
+    if (m->kind == EL_TEXT) return true;  // etiqueta estática: consume el clic
+    if (m->kind == EL_LINK) {
+        copy_to_clipboard(vt, m->url);
+        char out[VT_MARK_TEXT + 32];
+        snprintf(out, sizeof(out), "URL: %s", m->url);
+        // El enlace es la acción visible del componente: mostrar la URL no
+        // es un log de eventos y no depende de MARKTERM_EVENTS.
+        show_event_ex(vt, m->line_id, out, m->len + 2, true);
+        return true;
+    }
+    if (m->kind == EL_BUTTON) {
+        if (!m->value) return false;
+        char out[VT_MARK_TEXT + 64];
+        run_action(vt, m, m->action[0] ? m->action : m->body);
+        snprintf(out, sizeof(out), "BOTON %d: %s", m->id,
+                 m->body[0] ? m->body : "click");
+        show_event(vt, m->line_id, out, (int)strlen(m->text) + 6);
+        return true;
+    }
+    if (m->kind == EL_DETAILS) {
+        if (!m->value) details_expand(vt, m);
+        else details_collapse(vt, m);
+        char out[128];
+        snprintf(out, sizeof(out), "DETALLES %d: %s", m->id, m->value ? "expandido" : "plegado");
+        show_event(vt, m->line_id, out, (int)strlen(m->text) + 4);
+        return true;
+    }
+    if (m->kind == EL_CHECKBOX) {
+        m->value = m->value ? 0 : 1;
+        run_action(vt, m, m->action[0] ? m->action : m->body);
+        char out[VT_MARK_TEXT + 32];
+        snprintf(out, sizeof(out), "CHECK %d: %s", m->id,
+                 m->value ? "on" : "off");
+        show_event(vt, m->line_id, out, (int)strlen(m->text) + 4);
+        mark_dirty_for_line(vt, m->line_id);
+        vt->dirty = true;
+        return true;
+    }
+    if (m->kind == EL_SLIDER) {
+        int width = vt->cols > 24 ? 16 : 8;
+        int local = col - m->x;
+        if (local >= 0 && local < width) {
+            int value = local * m->max / (width > 1 ? width - 1 : 1);
+            if (value < 0) value = 0;
+            if (value > m->max) value = m->max;
+            m->value = value;
+        }
+        run_action(vt, m, m->action[0] ? m->action : m->body);
+        char out[128];
+        snprintf(out, sizeof(out), "SLIDER %d: %d", m->id, m->value);
+        show_event(vt, m->line_id, out, width + 8);
+        mark_dirty_for_line(vt, m->line_id);
+        vt->dirty = true;
+        return true;
+    }
+    if (m->kind == EL_TABS) {
+        char field[VT_MARK_TEXT];
+        int start = 0;
+        int local = col - m->x;
+        for (int i = 0; pipe_field(m->text, i, field, sizeof(field)); i++) {
+            int len = (int)strlen(field) + 2;
+            if (local >= start && local < start + len) {
+                m->value = i;
+                vt->active_group = i + 1;  // pestaña i → panel i+1
+                for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
+                vt->dirty = true;
+                run_action(vt, m, m->action);
+                char out[128];
+                snprintf(out, sizeof(out), "TAB %d: %d", m->id, i);
+                show_event(vt, m->line_id, out, start + len);
+                mark_dirty_for_line(vt, m->line_id);
+                vt->dirty = true;
+                return true;
+            }
+            start += len + 3;  // field + ' | ' separador
+        }
+        return false;
+    }
+    if (m->kind == EL_EDIT) {
+        vt->edit_id = m->id;
+        mark_dirty_for_line(vt, m->line_id);
+        vt->dirty = true;
+        return true;
+    }
+    if (m->kind == EL_RADIO) {
+        int pos = 0;
+        int local = col - m->x;
+        char field[VT_MARK_TEXT];
+        for (int i = 0; pipe_field(m->body, i, field, sizeof(field)); i++) {
+            // Mismo ancho en celdas que usa el render: "( ) " + label + "  ".
+            int len = 4 + decode_utf8(field, NULL, 0) + 2;
+            if (local >= pos && local < pos + len) {
+                m->value = i;
+                char out[128];
+                size_t n = (size_t)snprintf(out, sizeof(out), "RADIO %d: ", m->id);
+                size_t room = sizeof(out) - n - 1;
+                size_t len2 = strlen(field);
+                if (len2 > room) len2 = room;
+                memcpy(out + n, field, len2);
+                out[n + len2] = '\0';
+                show_event(vt, m->line_id, out, pos + len);
+                run_action(vt, m, m->action);
+                mark_dirty_for_line(vt, m->line_id);
+                vt->dirty = true;
+                return true;
+            }
+            pos += len;
+        }
+        return false;
+    }
+    if (m->kind == EL_BADGE) {
+        run_action(vt, m, m->body);
+        char out[128];
+        size_t n = (size_t)snprintf(out, sizeof(out), "BADGE %d: ", m->id);
+        size_t room = sizeof(out) - n - 1;
+        size_t len = strlen(m->text);
+        if (len > room) len = room;
+        memcpy(out + n, m->text, len);
+        out[n + len] = '\0';
+        show_event(vt, m->line_id, out, (int)strlen(m->text) + 6);
+        return true;
+    }
+    if (m->kind == EL_METER) {
+        int pct = pct_of(m->value, m->max);
+        char out[128];
+        snprintf(out, sizeof(out), "MEDIDOR %d: %d%%", m->id, pct);
+        show_event(vt, m->line_id, out, (int)strlen(m->text) + 24);
+        run_action(vt, m, m->action);
+        return true;
+    }
+    if (m->kind == EL_SPARKLINE) {
+        char suffix[32];
+        sparkline_suffix(m, suffix, sizeof(suffix));
+        char out[128];
+        snprintf(out, sizeof(out), "SPARKLINE %d: %s", m->id, suffix);
+        // El valor es la acción visible del elemento, como en <a>: no es un
+        // log de eventos y debe verse aunque MARKTERM_EVENTS esté apagado.
+        show_event_ex(vt, m->line_id, out, (int)strlen(m->text) + 4, true);
+        run_action(vt, m, m->action);
+        return true;
+    }
+    if (m->kind == EL_TABLE) {
+        int rows = 1;
+        for (const char* p = m->body; *p != '\0'; p++)
+            if (*p == ';') rows++;
+        if (rows > 0) m->value = (m->value + 1) % rows;
+        char out[128];
+        snprintf(out, sizeof(out), "FILA %d: %d", m->id, m->value);
+        show_event(vt, m->line_id, out, (int)strlen(m->text) + 4);
+        run_action(vt, m, m->action);
+        mark_dirty_for_line(vt, m->line_id);
+        vt->dirty = true;
+        return true;
+    }
+    if (m->kind == EL_SELECT) {
+        int selected = m->value;
+        int count = 0;
+        char fld[VT_MARK_TEXT];
+        while (pipe_field(m->body, count, fld, sizeof(fld))) count++;
+        if (selected < 0 || (count > 0 && selected >= count)) selected = 0;
+        vt->modal_sel = selected;
+        vt->modal_active = true;
+        vt->modal_id = m->id;
+        vt->modal_kind = EL_SELECT;
+        snprintf(vt->modal_prompt, sizeof(vt->modal_prompt), "%s", m->text);
+        vt->modal_value[0] = '\0';
+        vt->modal_len = 0;
+        dirty_modal_rows(vt);
+        return true;
+    }
+    return false;
+}
+
+static int focus_row(const Vt* vt, const VtMark* m) {
+    for (int r = 0; r < vt->rows; r++) {
+        if (line_id_at((Vt*)vt, r) == m->line_id) return r;
+    }
+    return -1;
+}
+
+static bool focus_eligible(const Vt* vt, const VtMark* m) {
+    if (!m->active || !group_visible(vt, m)) return false;
+    switch (m->kind) {
+        case EL_LINK:
+        case EL_BUTTON:
+        case EL_DETAILS:
+        case EL_CHECKBOX:
+        case EL_TABS:
+        case EL_TABLE:
+        case EL_SLIDER:
+        case EL_RADIO:
+        case EL_BADGE:
+        case EL_METER:
+        case EL_EDIT:
+        case EL_SELECT:
+        case EL_SPARKLINE:
+            break;
+        default:
+            return false;
+    }
+    if (m->kind == EL_BUTTON && !m->value) return false;
+    return focus_row(vt, m) >= 0;
+}
+
+// Orden visual: fila, columna y, por estabilidad, índice de registro.
+static int focus_collect(Vt* vt, int* out, int cap) {
+    int n = 0;
+    for (int i = 0; i < VT_MAX_MARKS && n < cap; i++) {
+        if (focus_eligible(vt, &vt->marks[i])) out[n++] = i;
+    }
+    for (int i = 1; i < n; i++) {
+        int key = out[i];
+        int key_row = focus_row(vt, &vt->marks[key]);
+        int j = i - 1;
+        while (j >= 0) {
+            int prev_row = focus_row(vt, &vt->marks[out[j]]);
+            if (prev_row < key_row ||
+                (prev_row == key_row && vt->marks[out[j]].x <= vt->marks[key].x))
+                break;
+            out[j + 1] = out[j];
+            j--;
+        }
+        out[j + 1] = key;
+    }
+    return n;
+}
+
+static void focus_repaint(Vt* vt, int old_index, int new_index) {
+    if (old_index >= 0 && old_index < VT_MAX_MARKS)
+        mark_dirty_for_line(vt, vt->marks[old_index].line_id);
+    if (new_index >= 0 && new_index < VT_MAX_MARKS)
+        mark_dirty_for_line(vt, vt->marks[new_index].line_id);
+    vt->dirty = true;
+}
+
+bool vt_focus_active(const Vt* vt) { return vt->focus_mode; }
+
+void vt_focus_clear(Vt* vt) {
+    if (!vt->focus_mode && vt->focus_index < 0) return;
+    int old = vt->focus_index;
+    vt->focus_mode = false;
+    vt->focus_index = -1;
+    focus_repaint(vt, old, -1);
+}
+
+void vt_focus_toggle(Vt* vt) {
+    if (vt->focus_mode) {
+        vt_focus_clear(vt);
+        return;
+    }
+    int list[VT_MAX_MARKS];
+    int n = focus_collect(vt, list, VT_MAX_MARKS);
+    if (n <= 0) return;
+    int old = vt->focus_index;
+    vt->focus_mode = true;
+    vt->focus_index = list[0];
+    focus_repaint(vt, old, vt->focus_index);
+}
+
+bool vt_focus_step(Vt* vt, int delta) {
+    int list[VT_MAX_MARKS];
+    int n = focus_collect(vt, list, VT_MAX_MARKS);
+    if (n <= 0) {
+        vt_focus_clear(vt);
+        return false;
+    }
+    int old = vt->focus_index;
+    int pos = -1;
+    for (int i = 0; i < n; i++) {
+        if (list[i] == old) { pos = i; break; }
+    }
+    int next;
+    if (!vt->focus_mode) {
+        // F6 ya activa el primero; esto cubre llamadas directas al API.
+        next = delta < 0 ? list[n - 1] : list[0];
+        vt->focus_mode = true;
+    } else if (pos < 0) {
+        next = delta < 0 ? list[n - 1] : list[0];
+    } else {
+        int step = delta < 0 ? -1 : 1;
+        next = list[(pos + step + n) % n];
+    }
+    vt->focus_index = next;
+    focus_repaint(vt, old, next);
+    return true;
+}
+
+bool vt_focus_activate(Vt* vt) {
+    int idx = vt->focus_index;
+    if (!vt->focus_mode || idx < 0 || idx >= VT_MAX_MARKS) return false;
+    VtMark* m = &vt->marks[idx];
+    if (!focus_eligible(vt, m)) {
+        vt_focus_clear(vt);
+        return false;
+    }
+    int row = focus_row(vt, m);
+    if (row < 0) {
+        vt_focus_clear(vt);
+        return false;
+    }
+    bool activated = vt_element_click(vt, row, m->x, 0);
+    // Editar o abrir un modal cede el teclado al componente; un panel que
+    // oculta el elemento también invalida el foco.
+    if (vt->edit_id != 0 || vt->modal_active ||
+        !m->active || !group_visible(vt, m))
+        vt_focus_clear(vt);
+    return activated;
+}
+
+bool vt_take_link_host(Vt* vt, char* out, size_t cap) {
+    if (!vt->link_host_dirty) return false;
+    vt->link_host_dirty = false;
+    if (cap == 0) return true;
+    size_t n = strlen(vt->link_host);
+    if (n >= cap) n = cap - 1;
+    memcpy(out, vt->link_host, n);
+    out[n] = '\0';
+    return true;
+}
+
+bool vt_edit_active(const Vt* vt) { return vt->edit_id != 0; }
+
+void vt_edit_feed(Vt* vt, unsigned char c) {
+    VtMark* m = find_element(vt, vt->edit_id);
+    if (m == NULL || m->kind != EL_EDIT) { vt->edit_id = 0; return; }
+    if (c == '\r' || c == '\n') {
+        char out[VT_MARK_TEXT + 32];
+        size_t n = (size_t)snprintf(out, sizeof(out), "EDIT %d: %s", m->id, m->body);
+        (void)n;
+        show_event(vt, m->line_id, out, (int)strlen(m->text) + 8);
+        run_action(vt, m, m->action);
+        vt->edit_id = 0;
+        mark_dirty_for_line(vt, m->line_id);
+        return;
+    }
+    if (c == 27) { vt->edit_id = 0; mark_dirty_for_line(vt, m->line_id); return; }
+    if (c == '\b' || c == 127) {
+        size_t len = strlen(m->body);
+        while (len > 0 && ((unsigned char)m->body[len - 1] & 0xc0) == 0x80)
+            len--;  // retrocede al inicio del codepoint UTF-8
+        if (len > 0) len--;
+        m->body[len] = '\0';
+    } else if (c >= 32 && strlen(m->body) + 1 < sizeof(m->body)) {
+        size_t len = strlen(m->body);
+        m->body[len] = (char)c;
+        m->body[len + 1] = '\0';
+    }
+    mark_dirty_for_line(vt, m->line_id);
+    vt->dirty = true;
+}
+
+bool vt_modal_active(const Vt* vt) { return vt->modal_active; }
+
+void vt_modal_move(Vt* vt, int delta) {
+    if (!vt->modal_active || vt->modal_kind != EL_SELECT) return;
+    VtMark* m = find_element(vt, vt->modal_id);
+    if (m == NULL) return;
+    int count = 0;
+    char field[VT_MARK_TEXT];
+    while (pipe_field(m->body, count, field, sizeof(field))) count++;
+    if (count <= 0) return;
+    vt->modal_sel += delta;
+    if (vt->modal_sel < 0) vt->modal_sel = count - 1;
+    if (vt->modal_sel >= count) vt->modal_sel = 0;
+    dirty_modal_rows(vt);
+}
+
+void vt_modal_feed(Vt* vt, unsigned char c) {
+    if (!vt->modal_active) return;
+    VtMark* m = find_element(vt, vt->modal_id);
+    if (m != NULL) mark_dirty_for_line(vt, m->line_id);
+    dirty_modal_rows(vt);
+
+    if (vt->modal_kind == EL_SELECT && m != NULL) {
+        if (c == '\r' || c == '\n') {
+            char field[VT_MARK_TEXT];
+            if (!pipe_field(m->body, vt->modal_sel, field, sizeof(field)))
+                field[0] = '\0';
+            char out[VT_MARK_TEXT + 64];
+            snprintf(out, sizeof(out), "SELECT %d: %s", m->id, field);
+            show_event(vt, m->line_id, out, (int)strlen(m->text) + 8);
+            m->value = vt->modal_sel;
+            run_action(vt, m, m->action);
+            vt->modal_active = false;
+            return;
+        }
+        if (c == 27) { vt->modal_active = false; return; }
+        if (c >= '1' && c <= '9') {
+            int idx = c - '1';
+            char field[VT_MARK_TEXT];
+            if (pipe_field(m->body, idx, field, sizeof(field))) vt->modal_sel = idx;
+        }
+        return;
+    }
+
+    if (c == '\r' || c == '\n') {
+        char out[VT_MARK_TEXT + 64];
+        // No OSC reply to the child: the shell would treat it as ordinary
+        // keystrokes. markterm owns the event and renders it on the element.
+        snprintf(out, sizeof(out), "%s %s: %s",
+                 vt->modal_kind == EL_INPUT ? "INPUT" : "DIALOGO",
+                 "valor", vt->modal_value);
+        VtMark* modal = find_element(vt, vt->modal_id);
+        int col = modal != NULL ? (int)strlen(modal->text) +
+                                   (int)strlen(vt->modal_value) + 2 : 0;
+        show_event(vt, modal != NULL ? modal->line_id : vt->line_ids[vt->cy],
+                   out, col);
+        vt->modal_active = false;
+        return;
+    }
+    if (c == 27) {
+        vt->modal_active = false;
+        return;
+    }
+    if (c == '\b' || c == 127) {
+        // Igual que el edittext: borra el codepoint UTF-8 completo, no un byte.
+        while (vt->modal_len > 0 &&
+               ((unsigned char)vt->modal_value[vt->modal_len - 1] & 0xc0) == 0x80)
+            vt->modal_len--;
+        if (vt->modal_len > 0) vt->modal_len--;
+        vt->modal_value[vt->modal_len] = '\0';
+        return;
+    }
+    if (c >= 32 && vt->modal_len + 1 < sizeof(vt->modal_value)) {
+        vt->modal_value[vt->modal_len++] = (char)c;
+        vt->modal_value[vt->modal_len] = '\0';
+    }
+}
+
+bool vt_element_is_edit(const Vt* vt, int row, int col) {
+    int idx = vt_element_at(vt, row, col);
+    return idx >= 0 && vt->marks[idx].kind == EL_EDIT;
+}
+
+static int digits10(int value) {
+    if (value < 0) value = -value;
+    int digits = 1;
+    while (value >= 10) {
+        value /= 10;
+        digits++;
+    }
+    return digits;
+}
+
+static int sparkline_width(const VtMark* m) {
+    int values[VT_SPARK_MAX];
+    int count = sparkline_read(m->body, values, VT_SPARK_MAX);
+    int width = decode_utf8(m->text, NULL, 0);
+    if (count <= 0) return width;
+    if (width > 0) width += 1;  // espacio tras la etiqueta
+    width += count;
+    char suffix[32];
+    sparkline_suffix(m, suffix, sizeof(suffix));
+    width += 1 + (int)strlen(suffix);  // espacio + último valor/unidad
+    return width;
+}
+
+// El hit-test debe cubrir exactamente lo que se dibuja, no la fila entera:
+// un clic en el vacío no debe consumir el evento ni activar otro elemento.
+static int element_visual_width(const Vt* vt, const VtMark* m) {
+    switch (m->kind) {
+        case EL_LINK:
+        case EL_TEXT:
+            return m->len;
+        case EL_BUTTON:
+        case EL_CHECKBOX:
+            return decode_utf8(m->text, NULL, 0) + 4;
+        case EL_DETAILS:
+            return decode_utf8(m->text, NULL, 0) + 2;
+        case EL_BADGE:
+            return decode_utf8(m->text, NULL, 0) + 4;
+        case EL_SLIDER: {
+            int track = vt->cols > 24 ? 16 : 8;
+            int pct = pct_of(m->value, m->max);
+            return track + 5 + digits10(pct) + decode_utf8(m->text, NULL, 0);
+        }
+        case EL_TABS: {
+            int width = 0;
+            char field[VT_MARK_TEXT];
+            for (int i = 0; pipe_field(m->text, i, field, sizeof(field)); i++) {
+                if (i > 0) width += 3;  // " | "
+                width += decode_utf8(field, NULL, 0) + 2;  // "[x]" o " x "
+            }
+            return width;
+        }
+        case EL_TABLE: {
+            int width = decode_utf8(m->text, NULL, 0) + 2;
+            const char* part = m->body;
+            while (part != NULL && *part != '\0') {
+                const char* end = strchr(part, ';');
+                size_t len = end != NULL ? (size_t)(end - part) : strlen(part);
+                width += 2 + (int)len + 2;  // selector + fila + separador
+                part = end != NULL ? end + 1 : NULL;
+            }
+            return width;
+        }
+        case EL_SELECT: {
+            char selected[VT_MARK_TEXT];
+            int width = decode_utf8(m->text, NULL, 0) + 8;
+            if (pipe_field(m->body, m->value, selected, sizeof(selected)))
+                width += decode_utf8(selected, NULL, 0);
+            return width;
+        }
+        case EL_RADIO: {
+            int width = 0;
+            char field[VT_MARK_TEXT];
+            for (int i = 0; pipe_field(m->body, i, field, sizeof(field)); i++)
+                width += 6 + decode_utf8(field, NULL, 0);  // "( ) " + label + "  "
+            return width;
+        }
+        case EL_METER: {
+            int bar = vt->cols > 30 ? 12 : 6;
+            int pct = pct_of(m->value, m->max);
+            return decode_utf8(m->text, NULL, 0) + bar + digits10(pct) + 4;
+        }
+        case EL_EDIT:
+            return decode_utf8(m->text, NULL, 0) +
+                   decode_utf8(m->body, NULL, 0) + 5;
+        case EL_SPARKLINE:
+            return sparkline_width(m);
+        default:
+            return 0;
+    }
+}
+
+int vt_element_at(const Vt* vt, int row, int col) {
+    if (row < 0 || row >= vt->rows || col < 0 || col >= vt->cols) return -1;
+    int line_id = line_id_at((Vt*)vt, row);
+    // The renderer lets later elements win when they overlap; clicks must
+    // resolve in the same order.
+    for (int i = VT_MAX_MARKS - 1; i >= 0; i--) {
+        const VtMark* m = &vt->marks[i];
+        if (!m->active || !group_visible(vt, m) || m->line_id != line_id) continue;
+        if (col < m->x) continue;
+        if (col - m->x < element_visual_width(vt, m)) return i;
+    }
+    return -1;
+}
+
+void vt_collect_spawn_fds(Vt* vt, int* fds, int* count, int max) {
+    *count = 0;
+    for (int i = 0; i < vt->spawn_count && *count < max; i++) {
+        if (vt->spawn_fds[i] >= 0) fds[(*count)++] = vt->spawn_fds[i];
+    }
+}
+
+void vt_drain_spawn_fds(Vt* vt) {
+    char buf[4096];
+    for (int i = 0; i < vt->spawn_count; ) {
+        int fd = vt->spawn_fds[i];
+        if (fd < 0) { vt->spawn_fds[i] = vt->spawn_fds[--vt->spawn_count]; continue; }
+        for (;;) {
+            ssize_t n = read(fd, buf, sizeof(buf));
+            if (n > 0) {
+                vt_feed(vt, buf, (size_t)n);
+                continue;
+            }
+            if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+                close(fd);
+                vt->spawn_fds[i] = vt->spawn_fds[--vt->spawn_count];
+                goto next;
+            }
+            break;
+        }
+        i++;
+    next:;
+    }
+}
+bool vt_take_title(Vt* vt) {
+    if (!vt->title_dirty) return false;
+    vt->title_dirty = false;
+    return true;
+}
+
+void vt_snap_to_bottom(Vt* vt) {
+    if (vt->view == 0) return;
+    vt->view = 0;
+    for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
+    vt->dirty = true;
+}
+
+void vt_scroll(Vt* vt, int delta) {
+    if (vt->in_alt) return;  // alternate screen has no scrollback
+    int before = vt->view;
+    vt->view += delta;
+    if (vt->view < 0) vt->view = 0;
+    if (vt->view > vt->hist_count) vt->view = vt->hist_count;
+    if (vt->view != before) {
+        // No full clear here: the differential renderer already compares
+        // against the previously displayed view and only rewrites changed
+        // cells. Clearing produced huge bursts and visible corruption.
+        for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
+        vt->dirty = true;
+    }
+}
+
+int line_id_at(Vt* vt, int r) {
+    if (vt->view == 0) return vt->line_ids[r];
+    if (r < vt->view) {
+        int actual = history_index(vt, r);
+        return actual >= 0 ? vt->history_line_ids[actual] : -1;
+    }
+    int screen_row = r - vt->view;
+    return screen_row >= 0 && screen_row < vt->rows ? vt->line_ids[screen_row] : -1;
+}
+
+void dirty_modal_rows(Vt* vt) {
+    for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
+    vt->dirty = true;
+}

@@ -1,0 +1,11 @@
+
+                     m a r k t e r m  S E T T I N G S
+
+[ ] Sonido
+[x] Activo
+[########--------] 50% Brillo
+[ Tema: Claro v ]
+> Ayuda
+[ Aplicar ]
+
+Ajustes: interactúa con cada control y pulsa Aplicar.

@@ -1,0 +1,24 @@
+Linea de scrollback 00
+Linea de scrollback 01
+Linea de scrollback 02
+Linea de scrollback 03
+Linea de scrollback 04
+Linea de scrollback 05
+Linea de scrollback 06
+Linea de scrollback 07
+Linea de scrollback 08
+Linea de scrollback 09
+Linea de scrollback 10
+Linea de scrollback 11
+Linea de scrollback 12
+Linea de scrollback 13
+Linea de scrollback 14
+
+                             m a r k t e r m  S T R E S S
+
+CPU [=...........]10%
+MEM [==..........]20%
+Srv|Estado  >   A|UP   B|UP   C|UP
+[ Burst ]
+
+[###############-----] 75%

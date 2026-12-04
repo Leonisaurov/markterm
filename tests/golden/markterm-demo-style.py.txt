@@ -1,0 +1,23 @@
+
+⟦ AURORA ⟧
+[#############-------] 65%
+Medidor [====........]40%
+
+[Paleta] |  Controles  Aurora activa
+
+[ Aurora ]
+[ Citrus ]
+[ Orquidea ]
+Documentacion
+
+
+
+
+
+
+
+
+
+
+
+Style Lab: pulsa Aurora, Citrus u Orquidea para recolorear AURORA.

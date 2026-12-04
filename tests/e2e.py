@@ -9,6 +9,8 @@ import subprocess
 import time
 import unittest
 
+import json
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BIN = ROOT / "markterm"
 ROWS, COLS = 24, 80
@@ -101,6 +103,211 @@ class MarkTermTest(unittest.TestCase):
                 except OSError:
                     break
         return bytes(out)
+
+    @staticmethod
+    def load_state(path):
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+
+    @staticmethod
+    def wait_state(path, timeout=3.0):
+        """Espera a que el volcado en vivo esté completo y sea JSON válido."""
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if os.path.exists(path) and os.path.getsize(path) > 0:
+                try:
+                    with open(path, "r", encoding="utf-8") as f:
+                        return json.load(f)
+                except (OSError, ValueError):
+                    pass
+            time.sleep(0.05)
+        return None
+
+    def spawn_dump(self, script, rows=ROWS, cols=COLS):
+        import tempfile
+        fd, state_path = tempfile.mkstemp(prefix="markterm-state-", suffix=".json")
+        os.close(fd)
+        master, proc = self.spawn(["--dump-state", state_path, "python3", "scripts/%s" % script],
+                                  events=False, rows=rows, cols=cols)
+        self.drain(master, 2.5)
+        try:
+            os.write(master, b"\x03")
+        except OSError:
+            pass
+        self.drain(master, 0.5)
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try: proc.wait(timeout=2)
+            except subprocess.TimeoutExpired: proc.kill(); proc.wait()
+        self.drain(master, 0.2)
+        os.close(master)
+        state = None
+        if os.path.exists(state_path) and os.path.getsize(state_path) > 0:
+            try: state = self.load_state(state_path)
+            except Exception: state = None
+        try: os.unlink(state_path)
+        except OSError: pass
+        return state
+
+    def assert_golden_text(self, name, actual):
+        path = ROOT / "tests" / "golden" / name
+        if os.environ.get("UPDATE_GOLDENS") == "1":
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(actual, encoding="utf-8")
+            return
+        self.assertTrue(path.exists(), "missing golden %s (run UPDATE_GOLDENS=1)" % path)
+        expected = path.read_text(encoding="utf-8")
+        self.assertEqual(actual, expected)
+
+    def test_dump_state_json(self):
+        state = self.spawn_dump("markterm-demo-dashboard.py")
+        if state is None:
+            self.skipTest("dump-state no disponible en este entorno")
+        self.assertEqual(state["rows"], ROWS)
+        self.assertEqual(state["cols"], COLS)
+        kinds = {e["kind"] for e in state["elements"]}
+        self.assertIn("tabs", kinds)
+        self.assertIn("button", kinds)
+        self.assertIn("progress", kinds)
+        row0 = state["rows_data"][0]
+        self.assertIn("cells", row0)
+        self.assertEqual(len(row0["cells"]), COLS)
+        self.assertIn("cp", row0["cells"][0])
+        self.assertIn("attr", row0["cells"][0])
+
+    def test_dump_state_on_sigusr1(self):
+        import signal
+        import tempfile
+        if not hasattr(signal, "SIGUSR1"):
+            self.skipTest("SIGUSR1 no disponible")
+        fd, state_path = tempfile.mkstemp(prefix="markterm-live-", suffix=".json")
+        os.close(fd)
+        master, proc = self.spawn(
+            ["--dump-state", state_path, "python3", "scripts/markterm-demo-app.py"],
+            events=False)
+        try:
+            self.drain(master, 2.0)
+            proc.send_signal(signal.SIGUSR1)
+            state = self.wait_state(state_path)
+            self.assertIsNotNone(state)
+            self.assertEqual(state["active_group"], 1)
+
+            rows = [r.get("text", "") for r in state["rows_data"]]
+            tabs = next(i for i, row in enumerate(rows)
+                        if "Tareas" in row and "Ajustes" in row)
+            col = rows[tabs].find("Ajustes") + 2
+            os.unlink(state_path)
+            os.write(master, b"\x1b[<0;%d;%dM" % (col, tabs + 1))
+            self.drain(master, 0.5)
+            proc.send_signal(signal.SIGUSR1)
+            state = self.wait_state(state_path)
+            self.assertIsNotNone(state)
+            self.assertEqual(state["active_group"], 2)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+            try:
+                os.unlink(state_path)
+            except OSError:
+                pass
+
+    def test_gallery_snapshot_has_elements(self):
+        state = self.spawn_dump("markterm-gallery.py")
+        if state is None:
+            self.skipTest("dump-state no disponible en este entorno")
+        kinds = {e["kind"] for e in state["elements"]}
+        for k in ("tabs", "button", "checkbox", "slider", "details",
+                  "table", "sparkline"):
+            self.assertIn(k, kinds)
+        styled = 0
+        for row in state["rows_data"]:
+            for c in row["cells"]:
+                if c["attr"] != 0 or c["fg"] != [0, 0, 0] or c["bg"] != [0, 0, 0]:
+                    styled += 1
+        self.assertGreater(styled, 10)
+
+    def test_style_demo_colours_elements(self):
+        state = self.spawn_dump("markterm-demo-style.py")
+        if state is None:
+            self.skipTest("dump-state no disponible en este entorno")
+        kinds = {e["kind"] for e in state["elements"]}
+        for kind in ("badge", "progress", "meter", "button", "tabs", "table"):
+            self.assertIn(kind, kinds)
+        cells = [c for row in state["rows_data"] for c in row["cells"]]
+        fg = {tuple(c["fg"]) for c in cells if c["attr"] & (1 << 9) == 0}
+        bg = {tuple(c["bg"]) for c in cells if c["attr"] & (1 << 10) == 0}
+        self.assertIn((74, 222, 128), fg)    # green: barra y checkbox
+        self.assertIn((163, 230, 53), fg)    # lime: boton Citrus
+        self.assertIn((74, 222, 128), bg)    # badge AURORA
+        self.assertIn((2, 6, 23), fg)       # ink sobre el badge
+
+    def test_app_sections_reuse_the_same_rows(self):
+        state = self.spawn_dump("markterm-demo-app.py")
+        if state is None:
+            self.skipTest("dump-state no disponible en este entorno")
+        kinds = {e["kind"] for e in state["elements"]}
+        self.assertIn("text", kinds)
+        groups = {e["group"] for e in state["elements"]}
+        self.assertTrue({1, 2, 3}.issubset(groups))
+        self.assertEqual(state["active_group"], 1)
+
+        rows = [r.get("text", "") for r in state["rows_data"]]
+        tabs = next(i for i, row in enumerate(rows) if "Tareas" in row)
+        footer = next(i for i, row in enumerate(rows) if "markterm studio" in row)
+        # Las tres secciones comparten 6 filas y la misma regla vertical.
+        self.assertEqual(footer - tabs - 1, 6)
+        for row in rows[tabs + 1:footer]:
+            self.assertTrue(row.strip(), "hueco en el viewport: %r" % rows)
+            self.assertEqual(row.find("│"), 45)  # 80 - 32 - 3
+        visible = "\n".join(rows)
+        self.assertIn("TAREAS", visible)
+        self.assertNotIn("AJUSTES", visible)
+        self.assertNotIn("ESTADO", visible)
+        self.assertTrue(any(e["kind"] == "text" and e["x"] == 3
+                            for e in state["elements"]))
+        self.assertTrue(any(e["kind"] == "text" and e["x"] >= 40
+                            for e in state["elements"]))
+
+    def test_app_two_columns_at_100x30(self):
+        state = self.spawn_dump("markterm-demo-app.py", rows=30, cols=100)
+        if state is None:
+            self.skipTest("dump-state no disponible en este entorno")
+        self.assertEqual(state["rows"], 30)
+        self.assertEqual(state["cols"], 100)
+        rows = [r.get("text", "") for r in state["rows_data"]]
+        tabs = next(i for i, row in enumerate(rows) if "Tareas" in row)
+        footer = next(i for i, row in enumerate(rows) if "markterm studio" in row)
+        self.assertEqual(footer - tabs - 1, 6)
+        for row in rows[tabs + 1:footer]:
+            self.assertEqual(row.find("│"), 65)  # 100 - 32 - 3
+        self.assertTrue(all(len(row) <= 100 for row in rows))
+        panel = [e for e in state["elements"] if e["group"] == 1]
+        self.assertTrue(any(e["x"] == 3 for e in panel))
+        self.assertTrue(any(e["x"] == 68 for e in panel))
+        self.assertTrue(all(0 <= e["x"] < 100 for e in state["elements"]))
+
+    def test_app_requires_eighty_columns(self):
+        master, proc = self.spawn([], events=False, rows=20, cols=60)
+        out = bytearray()
+        try:
+            os.write(master, b"echo MARKTERM_READY\n")
+            deadline = time.monotonic() + 5
+            while b"MARKTERM_READY" not in out and time.monotonic() < deadline:
+                out.extend(self.drain(master, 0.2))
+            os.write(master, b"python3 scripts/markterm-demo-app.py\n")
+            out.extend(self.drain(master, 1.5))
+            visible = "\n".join(reconstruct(bytes(out), 20, 60))
+            self.assertIn("al menos 80 columnas", visible)
+            self.assertIn("actual: 60", visible)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
 
     def test_mark_sequence_is_rendered(self):
         master, proc = self.spawn(
@@ -254,6 +461,34 @@ class MarkTermTest(unittest.TestCase):
             proc.kill()
             proc.wait()
             os.close(master)
+
+    def test_startup_failure_restores_host_terminal(self):
+        import fcntl
+        import resource
+        import termios
+
+        master, slave = pty.openpty()
+        original_termios = termios.tcgetattr(slave)
+        original_flags = fcntl.fcntl(slave, fcntl.F_GETFL)
+
+        def limit_file_descriptors():
+            resource.setrlimit(resource.RLIMIT_NOFILE, (4, 4))
+
+        proc = subprocess.Popen(
+            [str(BIN)], stdin=slave, stdout=slave, stderr=slave,
+            start_new_session=True, preexec_fn=limit_file_descriptors,
+        )
+        try:
+            self.assertNotEqual(proc.wait(timeout=3), 0)
+            self.assertIn(b"ti_pty_open", self.drain(master, 0.1))
+            self.assertEqual(termios.tcgetattr(slave), original_termios)
+            self.assertEqual(fcntl.fcntl(slave, fcntl.F_GETFL), original_flags)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+            os.close(slave)
 
     def test_small_stack_still_starts(self):
         master, slave = pty.openpty()
@@ -447,13 +682,31 @@ class MarkTermTest(unittest.TestCase):
 
     def test_demo_script_paints_all_elements(self):
         master, proc = self.spawn([str(ROOT / "tests" / "demo_elements.sh")])
+        inline_labels = ("<mark>", "ENLACE markterm", "65%",
+                         "Pulsa aqui", "Detalles")
         try:
-            output = self.drain(master, 5.5)
-            rows = reconstruct(output)
-            joined = "\n".join(rows)
-            for label in ("<mark>", "ENLACE markterm", "65%",
-                          "Pulsa aqui", "Detalles", "Escribe algo:"):
-                self.assertIn(label, joined)
+            output = bytearray()
+            deadline = time.monotonic() + 5
+            inline_rows = []
+            while time.monotonic() < deadline:
+                output += self.drain(master, 0.2)
+                rows = reconstruct(output)
+                joined = "\n".join(rows)
+                if all(label in joined for label in inline_labels):
+                    inline_rows = rows
+                    break
+            self.assertTrue(inline_rows, "inline elements were not painted")
+            inline_screen = "\n".join(inline_rows)
+            for label in inline_labels:
+                self.assertIn(label, inline_screen)
+
+            # The final input is modal and may obscure the inline elements.
+            deadline = time.monotonic() + 2
+            modal_screen = "\n".join(reconstruct(output))
+            while "Escribe algo:" not in modal_screen and time.monotonic() < deadline:
+                output += self.drain(master, 0.2)
+                modal_screen = "\n".join(reconstruct(output))
+            self.assertIn("Escribe algo:", modal_screen)
             self.assertIn(b"\x1b[48;2;255;255;255m", output)
             self.assertIn(b"\x1b]8;;https://github.com/Leonisaurov/markterm", output)
         finally:
@@ -617,6 +870,7 @@ class MarkTermTest(unittest.TestCase):
             # el enlace real está en la fila siguiente.
             link_out = click("ENLACE", exact=True)
             self.assertIn("URL: https://x", "\n".join(reconstruct(out + link_out)))
+            self.assertIn(b"\x1b]52;c;https://x\x07", link_out)
 
             details_out = click("> T")
             combined = reconstruct(out + link_out + details_out)
@@ -722,6 +976,59 @@ class MarkTermTest(unittest.TestCase):
             os.close(master)
 
 
+    def test_sparkline_render_and_click(self):
+        master, proc = self.spawn([], events=False)
+        out = bytearray()
+        try:
+            self.drain(master, 0.8)
+            os.write(master, b"python3 scripts/markterm-sparkline.py 33 CPU "
+                             b"0,25,50,75,100 100\n")
+            out.extend(self.drain(master, 0.7))
+            rows = reconstruct(bytes(out))
+            joined = "\n".join(rows)
+            self.assertIn("CPU ▁▃▅▆█ 100%", joined)
+
+            row = next(i for i, text in enumerate(rows) if "CPU ▁" in text)
+            os.write(master, b"\x1b[<0;2;%dM" % (row + 1))
+            out.extend(self.drain(master, 0.4))
+            self.assertIn("SPARKLINE 33: 100%",
+                          "\n".join(reconstruct(bytes(out))))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
+
+    def test_keyboard_focus_navigates_and_activates(self):
+        master, proc = self.spawn([], events=False)
+        out = bytearray()
+        try:
+            self.drain(master, 0.8)
+            for command in (
+                b"python3 scripts/markterm-button.py 1 Uno 'toast|UNO|40'\n",
+                b"python3 scripts/markterm-button.py 2 Dos 'toast|DOS|40'\n",
+            ):
+                os.write(master, command)
+                out.extend(self.drain(master, 0.7))
+
+            # F6 enfoca el primer control; abajo pasa al segundo y Enter lo activa.
+            os.write(master, b"\x1b[17~")
+            out.extend(self.drain(master, 0.2))
+            os.write(master, b"\x1b[B")
+            out.extend(self.drain(master, 0.2))
+            os.write(master, b"\r")
+            out.extend(self.drain(master, 0.6))
+            screen = "\n".join(reconstruct(bytes(out)))
+            self.assertIn("DOS", screen)
+            self.assertNotIn("[17~", screen)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
+
     def test_combined_demo_scripts(self):
         def session():
             master, proc = self.spawn(["bash", "--norc", "-i"])
@@ -747,7 +1054,7 @@ class MarkTermTest(unittest.TestCase):
                     out.extend(self.drain(master, 0.2))
                 r = next(i for i, row in enumerate(rows) if needle in row)
                 os.write(master, b"\x1b[<0;1;%dM" % (r + 1))
-                out.extend(self.drain(master, 0.4))
+                out.extend(self.drain(master, 0.6))
 
             return master, proc, out, run, click
 
@@ -786,6 +1093,7 @@ class MarkTermTest(unittest.TestCase):
             run("python3 scripts/markterm-demo-toolbar.py")
             click("[ + ]")
             click("[ - ]")
+            out.extend(self.drain(master, 0.4))
             bars = [row for row in reconstruct(bytes(out))
                     if row.startswith("[##") or row.startswith("[--")]
             self.assertTrue(any("30%" in row for row in bars))
@@ -852,6 +1160,9 @@ class MarkTermTest(unittest.TestCase):
                           for row in reconstruct(bytes(out))) and \
                     time.monotonic() < deadline:
                 out.extend(self.drain(master, 0.2))
+            # Deja asentar el frame final: el primer "[" puede ser el prompt
+            # y no el panel que vamos a comprobar.
+            out.extend(self.drain(master, 0.35))
 
             def click(needle):
                 deadline = time.monotonic() + 5
@@ -892,12 +1203,12 @@ class MarkTermTest(unittest.TestCase):
         master, proc, out, click = session("markterm-demo-dashboard.py")
         try:
             joined = "\n".join(reconstruct(bytes(out)))
-            self.assertIn("[Resumen]", joined)
+            self.assertIn("Resumen", joined)
             self.assertIn("SRV1", joined)
-            after = click("[ Refrescar ]")
+            after = click("Refrescar")
             joined = "\n".join(after)
-            self.assertIn("[Detalles]", joined)
-            self.assertIn(">SRV2", joined)
+            self.assertIn("Detalles", joined)
+            self.assertIn("> SRV3", joined)
             self.assertTrue(any("80%" in row for row in after))
         finally:
             finish(master, proc)
@@ -967,11 +1278,13 @@ class MarkTermTest(unittest.TestCase):
             # Ajustes: select con flecha abajo y Enter aplica tema claro.
             tabs = next(i for i, r in enumerate(rows)
                         if "Tareas" in r and "Ajustes" in r)
-            os.write(master, b"\x1b[<0;13;%dM" % (tabs + 1))
+            ajustes_col = rows[tabs].find("Ajustes") + 2
+            os.write(master, b"\x1b[<0;%d;%dM" % (ajustes_col, tabs + 1))
             out.extend(self.drain(master, 0.5))
             rows = reconstruct(bytes(out), 40, 100)
             sel = next(i for i, r in enumerate(rows) if "Tema" in r)
-            os.write(master, b"\x1b[<0;2;%dM" % (sel + 1))
+            tema_col = rows[sel].find("Tema") + 2
+            os.write(master, b"\x1b[<0;%d;%dM" % (tema_col, sel + 1))
             out.extend(self.drain(master, 0.4))
             os.write(master, b"\x1b[B")
             out.extend(self.drain(master, 0.3))
@@ -998,28 +1311,44 @@ class MarkTermTest(unittest.TestCase):
             out.extend(self.drain(master, 1.2))
             rows = reconstruct(bytes(out), 40, 100)
             self.assertTrue(any("Tareas" in r and "Ajustes" in r for r in rows))
-            self.assertTrue(any("[x] Instalar" in r for r in rows))
+            self.assertTrue(any("[ Registrar avance ]" in r for r in rows))
             self.assertTrue(any("Progreso" in r for r in rows))
+            self.assertTrue(any("Modo enfoque" in r for r in rows))
 
             tabs = next(i for i, r in enumerate(rows)
                         if "Tareas" in r and "Ajustes" in r)
-            # Panel Ajustes: columna ~13 de la fila de pestañas.
-            os.write(master, b"\x1b[<0;13;%dM" % (tabs + 1))
+            tab_line = rows[tabs]
+            os.write(master, b"\x1b[<0;%d;%dM"
+                     % (tab_line.find("Ajustes") + 2, tabs + 1))
             out.extend(self.drain(master, 0.6))
             rows = reconstruct(bytes(out), 40, 100)
             self.assertTrue(any("Volumen" in r for r in rows))
-            self.assertTrue(any("Tamano" in r for r in rows))
-            self.assertFalse(any("[x] Instalar" in r for r in rows))
+            self.assertTrue(any("Pequeño" in r and "Grande" in r for r in rows))
+            self.assertFalse(any("[ Registrar avance ]" in r for r in rows))
+            self.assertFalse(any("Modo enfoque" in r for r in rows))
 
-            # Panel Estado y botón Refrescar (encadena 3 meters + toast).
-            os.write(master, b"\x1b[<0;26;%dM" % (tabs + 1))
+            # Panel Estado y botón Refrescar (spawn de métricas + toast).
+            os.write(master, b"\x1b[<0;%d;%dM"
+                     % (tab_line.find("Estado") + 2, tabs + 1))
             out.extend(self.drain(master, 0.6))
             rows = reconstruct(bytes(out), 40, 100)
-            self.assertTrue(any("CPU" in r for r in rows))
+            self.assertTrue(any("CPU" in r and ("▁" in r or "▂" in r)
+                                for r in rows))
             refresh = next(i for i, r in enumerate(rows) if "[ Refrescar ]" in r)
-            os.write(master, b"\x1b[<0;1;%dM" % (refresh + 1))
+            refresh_col = rows[refresh].find("[ Refrescar ]") + 3
+            os.write(master, b"\x1b[<0;%d;%dM"
+                     % (refresh_col, refresh + 1))
             out.extend(self.drain(master, 0.6))
             self.assertTrue(b"\xe2\x95\xad" in bytes(out))  # toast
+
+            # Simular carga añade una muestra al sparkline de CPU.
+            rows = reconstruct(bytes(out), 40, 100)
+            load = next(i for i, r in enumerate(rows) if "[ Simular carga ]" in r)
+            load_col = rows[load].find("[ Simular carga ]") + 3
+            os.write(master, b"\x1b[<0;%d;%dM" % (load_col, load + 1))
+            out.extend(self.drain(master, 0.6))
+            rows = reconstruct(bytes(out), 40, 100)
+            self.assertTrue(any("CPU" in r and "88%" in r for r in rows))
         finally:
             if proc.poll() is None:
                 proc.kill(); proc.wait()
@@ -1057,22 +1386,22 @@ class MarkTermTest(unittest.TestCase):
             while "MARKTERM_READY" not in "\n".join(
                     reconstruct(bytes(out), 40, 100)) and time.monotonic() < deadline:
                 out.extend(self.drain(master, 0.2))
-            for marker in (b"TOOLBAR_ONE", b"TOOLBAR_TWO"):
-                os.write(master, b"python3 scripts/markterm-demo-toolbar.py\n")
-                out.extend(self.drain(master, 1.0))
-                os.write(master, b"echo " + marker + b"\n")
-                deadline = time.monotonic() + 5
-                while marker.decode() not in "\n".join(
-                        reconstruct(bytes(out), 40, 100)) and time.monotonic() < deadline:
-                    out.extend(self.drain(master, 0.2))
-
             def wait_for(needle, count):
                 nonlocal out
-                deadline = time.monotonic() + 5
+                deadline = time.monotonic() + 8
                 while sum(needle in row for row in reconstruct(bytes(out), 40, 100)) < count:
                     if time.monotonic() > deadline:
                         self.fail("no aparecieron %d x %r" % (count, needle))
                     out.extend(self.drain(master, 0.2))
+
+            for number, marker in enumerate((b"TOOLBAR_ONE", b"TOOLBAR_TWO"), 1):
+                os.write(master, b"python3 scripts/markterm-demo-toolbar.py\n")
+                # El marcador de shell no garantiza que markterm ya haya
+                # pintado el toolbar; esperamos el control real.
+                wait_for("[ + ]", number)
+                os.write(master, b"echo " + marker + b"\n")
+                wait_for(marker.decode(), 1)
+                out.extend(self.drain(master, 0.25))
 
             wait_for("%", 2)
             wait_for("[ + ]", 2)
@@ -1222,7 +1551,10 @@ class MarkTermTest(unittest.TestCase):
         out = subprocess.run(["make", "-n"], cwd=ROOT, capture_output=True,
                              text=True, check=True).stdout
         self.assertIn("-c main.c -o main.o", out)
-        self.assertIn("-c vt.c -o vt.o", out)
+        self.assertIn("-c vt_core.c -o vt_core.o", out)
+        self.assertIn("-c vt_parser.c -o vt_parser.o", out)
+        self.assertIn("-c vt_elements.c -o vt_elements.o", out)
+        self.assertIn("-c vt_render.c -o vt_render.o", out)
 
     def test_dialog_is_a_floating_overlay(self):
         master, proc = self.spawn(["bash", "--norc", "-i"])

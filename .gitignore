@@ -2,5 +2,10 @@
 *.a
 markterm
 tests/test_vt
+tests/test_vt_sanitize
 __pycache__/
 tests/bench_vt
+fuzz/fuzz_vt
+fuzz/corpus/
+crash-*
+/mt-trace

@@ -1,0 +1,23 @@
+[Basicos] |  Form  |  Datos  Elementos base
+
+
+Link de ejemplo
+[ Boton ]
+[x] Checkbox
+[######----------] 40% Slider
+Actividad ▂▂▂▃▃▃▃▄▄▄▅▄ 44%
+> Detalles
+
+
+
+
+
+
+
+
+
+
+
+
+
+Galería: cambia pestañas y prueba cada control. Ctrl-C para salir.

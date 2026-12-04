@@ -1,0 +1,10 @@
+
+                     m a r k t e r m  D A S H B O A R D
+
+[Resumen] |  Detalles  todo correcto
+Nombre|Estado  > SRV1|UP    SRV2|DOWN    SRV3|UP
+[##############------] 70%
+[ Refrescar ]
+Repo
+
+Dashboard: click en Refrescar o cambia tab/fila manualmente.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Registra un enlace y termina; markterm muestra la URL al hacer clic."""
+"""Registra un enlace; al hacer clic markterm muestra y copia la URL."""
 import os
 import sys
 

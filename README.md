@@ -1,10 +1,11 @@
 # markterm
 
-A terminal that stays faithful to VT/xterm behaviour but understands **one new
-escape code**: a private OSC sequence that registers a `<mark>` element — a line
-of text that scrolls across the row and wraps back to the start when it reaches
-the end. Scrollback (`Shift+PgUp`/`PgDn`) and normal terminal semantics are
-preserved; everything else is standard.
+A terminal that stays faithful to VT/xterm behaviour but understands a
+**private OSC family** for registering inline elements: `<mark>`, links,
+progress bars, buttons, forms, tables and a Unicode `<sparkline>`, among others.
+Elements are anchored to stable lines, survive scrollback, and never modify the
+underlying VT model. Scrollback (`Shift+PgUp`/`PgDn`) and normal terminal
+semantics are preserved; everything else is standard.
 
 Supported VT behaviour includes UTF-8 (including wide characters), 8/16-colour
 and 24-bit SGR attributes, cursor movement/save/restore, insert/delete of lines
@@ -19,16 +20,49 @@ Rendering is differential: only changed cells are written (coalesced into runs),
 so an idle screen emits zero bytes and a moving `<mark>` costs a few bytes per
 frame at 40 fps instead of redrawing the whole grid.
 
-The PTY backend is `terminal_interceptor` (git submodule); markterm only adds
-the screen model, the marquee element and the renderer.
+The PTY backend is `terminal_interceptor` (git submodule); markterm adds the
+screen model, the element/overlay system and the differential renderer.
 
 ## Build / test
 
 ```sh
 git submodule update --init --recursive
-make          # builds the backend first
-make test     # VT unit tests + PTY end-to-end smoke test
-make demo     # arranca markterm (igual que ./markterm)
+make            # compila el backend y markterm
+make test       # unitarios + E2E
+make sanitize   # ASan/UBSan (Linux/macOS)
+make lint       # warnings estrictos y -Werror
+make fuzz       # libFuzzer (requiere clang)
+make snapshot   # regenera tests/golden/* desde las demos
+
+make demo       # arranca markterm (igual que ./markterm)
+```
+
+## Debug / snapshots
+
+```sh
+./markterm --dump-state /tmp/state.json -- python3 scripts/markterm-gallery.py
+python3 tests/render_snapshot.py /tmp/state.json --text
+python3 tests/render_snapshot.py /tmp/state.json --png /tmp/state.png
+```
+
+`vt_dump_json()` y `--dump-state` exportan estado estructurado (rows, cursor, elementos activos, texto renderizado y celdas `cp/fg/bg/attr`) para inspección, golden tests y artefactos visuales. Con `--dump-state PATH` la sesión sigue viva: `kill -USR1 <pid>` vuelca el estado actual a `PATH` sin cerrarla, y cada nuevo `SIGUSR1` reemplaza el archivo.
+
+## CI
+
+GitHub Actions (`.github/workflows/ci.yml`) ejecuta build, `make lint`, `make test` y `make sanitize` en Ubuntu y macOS.
+
+- `main.c` — bucle principal PTY/host, entrada de ratón/teclado, orquestación.
+- `vt_core.c` — estado VT, buffers, scrollback, SGR, utilidades compartidas.
+- `vt_parser.c` — parser VT/CSI/OSC y dispatch de secuencias.
+- `vt_elements.c` — elementos interactivos, acciones y overlays lógicos.
+- `vt_render.c` — render diferencial, composición de overlays y `vt_dump_json`.
+- `vt_internal.h` — interfaz interna compartida entre módulos VT.
+- `vt.h` — API pública y estructuras VT.
+- `scripts/` — demos por elemento y demos compuestas (`*-demo-*.py`, `markterm-gallery.py`, `markterm-stress.py`, `markterm-demo-http.py`).
+- `tests/test_vt.c` — tests unitarios del VT.
+- `tests/e2e.py` — E2E sobre PTY; soporta `--dump-state`, volcado en vivo por `SIGUSR1` y snapshots JSON.
+- `tests/render_snapshot.py` — renderiza dumps JSON a texto/PNG.
+- `fuzz/fuzz_vt.c` — harness libFuzzer.
 ```
 
 **Flujo normal:** primero entra en markterm y después ejecuta los scripts
@@ -70,15 +104,20 @@ $ python3 scripts/markterm-tabs.py 3 'Uno|Dos' 'texto1|texto2' 0
 $ python3 scripts/markterm-toast.py 4 Aviso 60
 $ python3 scripts/markterm-table.py 5 'Nombre|Edad' 'Ana|30' 'Luis|40'
 $ python3 scripts/markterm-slider.py 6 Volumen 50 100
+$ python3 scripts/markterm-sparkline.py 7 CPU 12,30,24,55,70 100
 ```
+
+`$ python3 scripts/markterm-demo-http.py` (cliente HTTP no bloqueante, con
+sparkline de latencia en milisegundos)
 
 Cada script solo **registra** el elemento y termina; el elemento queda vivo en
 markterm como un componente HTML, en su propia línea, con el prompt funcionando
 debajo. markterm gestiona los clics y las respuestas de diálogo **sin imprimir
-nada**: no aparece ningún `BOTON ...`, `URL: ...` ni `DIALOGO valor: ...` en la
-terminal. Las acciones internas (subir una barra, crear elementos, cerrar
-modales) siguen ejecutándose. Si quieres ver esos eventos para depurar, arranca
-con `MARKTERM_EVENTS=1 ./markterm`.
+nada**: no aparece ningún `BOTON ...` ni `DIALOGO valor: ...` en la terminal.
+La excepción visible es el clic en un enlace: muestra su URL y, además, la copia
+al portapapeles del anfitrión con `OSC 52`. Las acciones internas (subir una
+barra, crear elementos, cerrar modales) siguen ejecutándose. Si quieres ver esos
+eventos para depurar, arranca con `MARKTERM_EVENTS=1 ./markterm`.
 
 ### Selección de texto
 
@@ -93,6 +132,14 @@ MARKTERM_NO_MOUSE=1 ./markterm
 
 En terminales que respetan Shift+arrastre también puedes seleccionar sin F12.
 
+### Navegación por teclado
+
+Pulsa **F6** para entrar en el modo de foco: el elemento visible se resalta
+subrayado y en negrita. **↑/↓/←/→**, **Tab** y **Shift+Tab** recorren los controles en
+orden visual; **Enter** activa el enfocado. Esc no se usa porque debe llegar a
+la shell como cancelación: vuelve a pulsar **F6**, o escribe una tecla
+imprimible, para salir del modo foco y devolver el teclado a la shell.
+
 `<input>` y `<dialog>` se dibujan como una **ventana flotante centrada**: borde
 redondeado, título, prompt y campo de entrada resaltado, con el resto de la
 pantalla atenuado. CR envía el valor y cierra la ventana; Esc la cancela. La
@@ -102,7 +149,17 @@ contenido anterior.
 `<select>` comparte la ventana flotante: clic para abrir, teclea `1..N` y Enter
 para elegir. El `<toast>` es una notificación flotante abajo a la derecha que se
 cierra sola. Checkbox, slider, tabs, tabla y enlace son componentes en línea
-con los que se interactúa con el ratón; ninguno captura el teclado.
+con los que se interactúa con el ratón; ninguno captura el teclado. Al hacer
+clic en un `<a>`, markterm muestra la URL y la copia al portapapeles del
+anfitrión con `OSC 52`.
+
+`<sparkline>` dibuja un historial compacto con bloques Unicode y el último
+valor: `OSC 9936;<id>;<etiqueta>;<v1,v2,...>;<max>[;<unidad>] BEL`. Se actualiza
+desde el hijo con `OSC 9929;sparkpush|<id>;<valor>` (añade una muestra) o
+`sparkset|<id>;<v1,v2,...>` (reemplaza la serie). Sin unidad muestra el
+porcentaje; con unidad muestra el valor real, por ejemplo `240ms`. Conserva
+las últimas 32 muestras; el clic muestra el valor actual. Es ideal para CPU,
+latencia o tendencias sin ocupar varias filas.
 
 Las acciones de un botón pueden encadenarse con `+` (un `+` literal se escribe
 `\+`) y crear otros elementos: `progress|<id>|<delta>`, `input|<id>|<prompt>`,
@@ -124,15 +181,24 @@ $ python3 scripts/markterm-demo-form.py              # checkbox + select + slide
 $ python3 scripts/markterm-demo-dashboard.py         # tabs + tabla + barra + toast
 $ python3 scripts/markterm-demo-settings.py          # checkboxes encadenados + ajustes
 $ python3 scripts/markterm-demo-unfold.py            # botón crea details; el contenido baja/sube
-$ python3 scripts/markterm-demo-app.py               # markterm Studio: app con 3 paneles
+$ python3 scripts/markterm-demo-app.py               # markterm Studio: app de dos columnas
+$ python3 scripts/markterm-demo-style.py             # Style Lab: paleta y estilos en vivo
 ```
 
-**markterm Studio** (`markterm-demo-app.py`) es una app completa hecha solo con
-elementos: pestañas que cambian de panel, checkboxes que suman progreso, un
-`<edittext>` para escribir tareas, sliders, un `<select>` de tema que cambia
-los colores reales, un grupo de radio, tablas, badges, botones que encadenan
-acciones, medidores, toasts, `<details>` y enlaces. Todo se gestiona dentro de
-markterm: ningún script se queda escuchando. Necesita ~30 filas de terminal.
+**markterm Studio** (`markterm-demo-app.py`) es una app de dos columnas hecha
+con elementos y unas pocas barras ANSI. Sus tres secciones (Tareas, Ajustes y
+Estado) comparten un viewport de 6 filas: datos a la izquierda, acciones a la
+derecha y una regla vertical fija entre ambas. Al cambiar de pestaña los
+elementos de la sección anterior se ocultan y la nueva ocupa exactamente las
+mismas filas, sin huecos. Incluye un `<edittext>`, sliders, un `<select>` de
+tema que cambia los colores reales, radio, tabla, badges, medidores, toasts,
+`<text>` para las tarjetas de título, un `<sparkline>` para el historial de CPU
+y botones que encadenan acciones. El pie tiene un chip de estado global que
+refleja la última acción, y Refrescar lanza un helper que lee CPU, memoria y red
+reales con `spawn`; cada lectura añade una muestra al sparkline. Todo se
+gestiona dentro de markterm: ningún script se queda escuchando. Necesita al
+menos 80 columnas y ~12 filas; si la terminal es más estrecha, avisa y termina
+sin dibujar.
 
 Interacción:
 
@@ -140,12 +206,28 @@ Interacción:
 - En `<select>` puedes teclear `1..N` o usar **↑/↓** y Enter. Esc cancela.
 - Clic en `[ Nombre: ... ]` enfoca el `<edittext>`; escribe, Enter ejecuta su
   acción y Esc cancela.
-- Clic en un medidor o una fila de la tabla muestra su valor (acción vía
-  `OSC 9929`).
+- Clic en un medidor, un sparkline o una fila de la tabla muestra su valor
+  (acción vía `OSC 9929`).
 
 Nuevos escapes: `9929;<id>;<acción>` (acción genérica), `9930;<0..2>` (tema:
-auto/claro/oscuro), `9931;<id>;<label>;<valor>;<acción>` (edittext). Acciones:
-`theme|<n>` (o `theme|sel` desde un select), `meteradd|<id>|<delta>`.
+auto/claro/oscuro), `9931;<id>;<label>;<valor>;<acción>` (edittext), `9934;<id>;<texto>`
+(etiqueta estática), `9935;<columna>` (columna de los siguientes
+elementos) y `9936;<id>;<label>;<v1,v2,...>;<max>[;<unidad>]` (sparkline).
+Acciones:
+`theme|<n>` (o `theme|sel` desde un select), `meteradd|<id>|<delta>`,
+`sparkpush|<id>|<valor>` y `sparkset|<id>|<v1,v2,...>`.
+
+### Estilo de los elementos
+
+Cada elemento puede tener su propio color de texto, color de fondo y
+atributos SGR. `OSC 9932;<fg>;<bg>;<attrs> BEL` fija el estilo de los
+elementos que se registren a continuación; `OSC 9933;<id>;<fg>;<bg>;<attrs>
+BEL` cambia el de uno ya creado (id 0 = toast activo). Los colores aceptan
+nombres (`sky`, `green`, `amber`, `ink`, ...) o `#rrggbb`; `-` deja el canal
+igual. `attrs` admite `bold`, `dim`, `italic`, `underline`, `reverse`,
+`strike` y `none`. La acción `style|<id>|<fg>|<bg>|<attrs>` permite cambiar
+colores en vivo desde un botón. `scripts/markterm_style.py` agrupa la paleta
+y los ayudantes usados por las demos (`style`, `style_element`, `THEMES`).
 
 `<details>` es un bloque real: al desplegar inserta sus líneas justo debajo y
 desplaza todo lo posterior hacia abajo; al plegar lo deshace y todo vuelve

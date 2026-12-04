@@ -12,7 +12,7 @@ Estado: **todos implementados** (ronda `ebfdeb0` + commit de elementos). `✓` =
 | limpiar | `OSC 9902 BEL` | borra marks/separadores | salida pura | implementado |
 | `<hr>` | `OSC 9903 BEL` | línea blanca a todo lo ancho | salida pura | implementado |
 | velocidad | `OSC 9904;<cps> BEL` | cps por defecto (1..60) | salida pura | implementado |
-| `<a>` | `OSC 9905;<url>;<label> BEL` | run subrayado anclado a línea; emite `OSC 8` al host | clic → `OSC 52` al portapapeles; **no captura teclado** | 1 |
+| `<a>` | `OSC 9905;<url>;<label> BEL` | run subrayado anclado a línea; emite `OSC 8` al host | clic → `OSC 52` al portapapeles y URL visible; **no captura teclado** | 1 |
 | `<progress>` | `OSC 9907;<id>;<0..100> BEL` (crea; id repetido → nueva barra), `OSC 9922;<id>;<0..100>` (actualiza por id), `OSC 9921;<0..100> BEL` (crea con id único) | barra reutilizando `VtMark`; ids de markterm ≥ 100000 no colisionan | salida pura, riesgo cero | 2 |
 | `<button>` | `OSC 9908;<id>;<label> BEL`, `OSC 9909;<id>;<0/1> BEL` | región clicable; enable/disable | clic → `OSC 9910;<id>;click BEL` al hijo; **solo ratón**, Enter sigue a la shell | 3 |
 | `<details>` | `OSC 9913;<id>;<summary>;<linea1~linea2…> BEL` | bloque plegable real: al expandir inserta líneas y desplaza el resto hacia abajo; al plegar lo revierte | clic cambia el estado | 4 |
@@ -27,10 +27,37 @@ Estado: **todos implementados** (ronda `ebfdeb0` + commit de elementos). `✓` =
 | `<badge>` | `OSC 9925;<id>;<texto>;<action> BEL` | etiqueta resaltada | clic ejecuta acción | implementado |
 | `<meter>` | `OSC 9928;<id>;<label>;<value>;<max> BEL` | medidor segmentado de solo lectura | clic muestra el valor | implementado |
 | `<edittext>` | `OSC 9931;<id>;<label>;<valor>;<action> BEL` | campo de texto en línea; clic lo enfoca, Enter ejecuta su acción, Esc cancela | captura teclado solo mientras tiene el foco | implementado |
+| `<text>` | `OSC 9934;<id>;<texto> BEL` | etiqueta estática de una línea, con estilo y asignada a un panel | salida pura; el clic se consume sin efecto | implementado |
+| `<sparkline>` | `OSC 9936;<id>;<label>;<v1,v2,...>;<max>[;<unidad>] BEL`; acciones `sparkpush\|<id>\|<valor>`, `sparkset\|<id>\|<valores>` | historial compacto de hasta 32 muestras con bloques Unicode y último valor; `unidad` opcional permite `240ms` en vez de `%`; se actualiza sin crear filas | clic muestra el último valor; el hijo puede añadir muestras | implementado |
 | tema | `OSC 9930;<0..2> BEL`, acción `theme\|<n>` / `theme\|sel` | paleta real: auto, claro, oscuro | cambia los colores del render | implementado |
+| estilo pendiente | `OSC 9932;<fg>;<bg>;<attrs> BEL`, `9932;reset` | colores y atributos de los elementos registrados después | salida pura | implementado |
+| estilo por id | `OSC 9933;<id>;<fg>;<bg>;<attrs> BEL` | recolorea un elemento existente; id 0 = toast activo | salida pura | implementado |
+| acción `style` | `style` + `id` + `fg` + `bg` + `attrs` (separados por `|`) | cambia el estilo en vivo desde un botón o acción encadenada | clic ejecuta la acción | implementado |
 | acción genérica | `OSC 9929;<id>;<action> BEL` | asocia una acción a cualquier elemento | la ejecuta el clic | implementado |
 | panel | `OSC 9927;<grupo> BEL` + acción `group\|<n>` | agrupa elementos en paneles; grupo 0 siempre visible | las pestañas cambian de panel | implementado |
+| desplazamiento | `OSC 9935;<columna> BEL` | columna donde se dibujan los elementos registrados a continuación | salida pura; permite layouts de varias columnas | implementado |
 | navegación | **↑/↓** dentro de un `<select>` | mueve la opción resaltada | Enter confirma, Esc cancela | implementado |
+| foco teclado | **F6**, flechas/Tab, **Enter** | recorre los elementos visibles en orden visual | Enter activa; otra tecla vuelve a la shell | implementado |
+
+## Colores y estilo de cada elemento
+
+`fg` y `bg` aceptan `#rrggbb` o un nombre de la paleta: `black`, `slate`,
+`gray`, `silver`, `white`, `navy`, `red`, `crimson`, `coral`, `orange`,
+`amber`, `gold`, `yellow`, `lime`, `green`, `emerald`, `teal`, `cyan`, `sky`,
+`blue`, `indigo`, `violet`, `purple`, `magenta`, `pink`, `ink`. `-`, `default`
+o una cadena vacía significan «no cambiar este canal». `attrs` admite
+`bold`, `faint`/`dim`, `italic`, `underline`, `blink`, `reverse`, `strike` y
+`none`, separados por comas, espacios o `+`.
+
+Los tres canales son independientes: si solo se da `fg`, el fondo sigue
+dependiendo del tema (`9930`). Los estilos se aplican a **todos** los tipos de
+elemento —también al modal flotante y al toast—, y se heredan de la primera
+OSC a los elementos registrados a continuación hasta un `9932;reset`. En
+`<tabs>`, `<table>` y `<checkbox>`, el `bg` resalta la pestaña/fila/casilla
+activa; en `<progress>`, el `fg` colorea la parte llena y atenúa el resto.
+
+Desde Python, `scripts/markterm_style.py` ofrece `style()`,
+`style_element()` y la paleta `THEMES` usada por las demos.
 
 ## Reglas para cualquier elemento nuevo
 

@@ -1,0 +1,10 @@
+ markterm  STUDIO   /   consola de operaciones                            v1.0
+ Espacio de trabajo  /  Operaciones                                   EN LINEA
+   [Tareas] |  Ajustes  |  Estado  Vista general               SESIÓN LOCAL
+    TAREAS  /  seguimiento semanal           │   ACCIONES
+   Progreso [===.........]30%                │  ⟦ EN CURSO ⟧
+   Tarea|E  > Web|OK    API|wip    Doc|--    │  [ Registrar avance ]
+    Nueva tarea:  ]                          │  [ Completar hito ]
+   [ Prioridad: Media v ]                    │  [ Marcar al día ]
+   [ ] Modo enfoque                          │  [ Reiniciar ]
+  ⟦ LISTO ⟧          F6: foco  |  F12: ratón  |  Ctrl+C: salir markterm studio

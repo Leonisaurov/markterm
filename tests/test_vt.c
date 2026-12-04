@@ -1,5 +1,8 @@
 #include "../vt.h"
 
+VtMark* find_element(Vt* vt, int id);  /* internal helper */
+
+#define _GNU_SOURCE
 #include <assert.h>
 #include <limits.h>
 #include <stdio.h>
@@ -29,9 +32,8 @@ static Vt* make_vt(int rows, int cols) {
 static void test_plain_text(void) {
     Vt* vt = make_vt(24, 80);
     vt_feed(vt, "hello", 5);
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(strstr(frame, "hello") != NULL);
-    free(frame);
     puts("plain text OK");
 }
 
@@ -41,14 +43,12 @@ static void test_sgr_colors_and_attributes(void) {
     assert(vt_cell_attr(vt, 0, 0) & VT_ATTR_BOLD);
     assert(vt_cell_attr(vt, 0, 0) & VT_ATTR_UNDER);
     assert(!(vt_cell_attr(vt, 0, 0) & VT_ATTR_DEF_FG));
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(strstr(frame, "\x1b[38;2;205;0;0m") != NULL);
-    free(frame);
 
     vt_feed(vt, "\x1b[38;2;1;2;3mX", 14);
     frame = vt_render(vt);
     assert(strstr(frame, "\x1b[38;2;1;2;3m") != NULL);
-    free(frame);
 
     vt_feed(vt, "\x1b[7mY", 5);
     assert(vt_cell_attr(vt, 0, 2) & VT_ATTR_REVERSE);
@@ -65,10 +65,9 @@ static void test_utf8_and_wide(void) {
     assert(vt_cell(vt, 0, 1) == 0x754c);
     assert(vt_cell(vt, 0, 2) == 0);
     assert(vt_cell(vt, 0, 3) == 'Z');
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(strstr(frame, "\xc3\xa9") != NULL);
     assert(strstr(frame, "\xe7\x95\x8c") != NULL);
-    free(frame);
     puts("UTF-8/wide OK");
 }
 
@@ -97,9 +96,8 @@ static void test_alt_screen_and_modes(void) {
     vt_feed(vt, "\x1b[?2004h", 8);
     assert(vt_bracketed_paste(vt));
     vt_feed(vt, "\x1b[?25l", 6);
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(strstr(frame, "\x1b[?25l") != NULL);
-    free(frame);
     puts("modes/alt screen OK");
 }
 
@@ -129,22 +127,23 @@ static void test_split_sequences(void) {
 static void test_mark_scroll_wrap_and_clear(void) {
     Vt* vt = make_vt(5, 20);
     vt_feed(vt, "\x1b]9901;MARK\x07", 12);
-    char* first = vt_render(vt);
+    const char* frame = vt_render(vt);
+    char* first = malloc(strlen(frame) + 1);
+    assert(first != NULL);
+    strcpy(first, frame);
     for (int i = 0; i < 10; i++) vt_tick(vt);
-    char* later = vt_render(vt);
+    const char* later = vt_render(vt);
     assert(strcmp(first, later) != 0);
+    free(first);
     assert(strstr(later, "MARK") != NULL);
     for (int i = 0; i < 100; i++) vt_tick(vt);
     assert(vt_mark_active(vt, 0));
     assert(vt_mark_row(vt, 0) >= 0);
     vt->marks[0].pos = 5; /* force a fully visible window for the assertion */
-    char* wrapped = vt_render(vt);
+    const char* wrapped = vt_render(vt);
     assert(strstr(wrapped, "MARK") != NULL);
     vt_feed(vt, "\x1b]9902\x07", 7);
     assert(!vt_mark_active(vt, 0));
-    free(first);
-    free(later);
-    free(wrapped);
     puts("mark OK");
 }
 
@@ -152,14 +151,16 @@ static void test_scrollback(void) {
     Vt* vt = make_vt(3, 20);
     const char* lines = "first\r\nsecond\r\nthird\r\nfourth\r\n";
     vt_feed(vt, lines, strlen(lines));
-    char* before = vt_render(vt);
+    const char* frame = vt_render(vt);
+    char* before = malloc(strlen(frame) + 1);
+    assert(before != NULL);
+    strcpy(before, frame);
     assert(strstr(before, "fourth") != NULL);
     vt_scroll(vt, 2);
-    char* after = vt_render(vt);
+    const char* after = vt_render(vt);
     assert(strstr(after, "second") != NULL);
     assert(strcmp(before, after) != 0);
     free(before);
-    free(after);
     puts("scrollback OK");
 }
 
@@ -173,9 +174,8 @@ static void test_extreme_csi_params(void) {
         vt_feed(vt, attacks[i], strlen(attacks[i]));
     }
     assert(vt_cursor_x(vt) >= 0 && vt_cursor_x(vt) < 20);
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(frame != NULL);
-    free(frame);
     puts("extreme CSI params OK");
 }
 
@@ -186,9 +186,8 @@ static void test_split_osc_st(void) {
     vt_feed(vt, "\\", 1);
     vt_feed(vt, "VISIBLE", strlen("VISIBLE"));
     assert(strcmp(vt_title(vt), "title") == 0);
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(strstr(frame, "VISIBLE") != NULL);
-    free(frame);
     puts("split OSC ST OK");
 }
 
@@ -202,9 +201,8 @@ static void test_mark_follows_scroll(void) {
     assert(vt_mark_active(vt, 0));
     assert(vt_mark_row(vt, 0) == 1);
     for (int i = 0; i < 10; i++) vt_tick(vt);
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(strstr(frame, "MARK") != NULL);
-    free(frame);
     puts("mark follows scroll OK");
 }
 
@@ -218,9 +216,8 @@ static bool frame_ends_at_cursor(const char* frame, int row, int col) {
 static void test_cursor_restored_after_cell_writes(void) {
     Vt* vt = make_vt(3, 20);
     vt_feed(vt, "A", 1);
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(frame_ends_at_cursor(frame, 0, 1));
-    free(frame);
 
     // A mark writes cells on another row: the host cursor must still end at
     // the emulated shell cursor, not at the end of the mark text.
@@ -229,28 +226,23 @@ static void test_cursor_restored_after_cell_writes(void) {
     for (int i = 0; i < 10; i++) vt_tick(vt);
     frame = vt_render(vt);
     assert(frame_ends_at_cursor(frame, 2, 0));
-    free(frame);
     puts("cursor restored after writes OK");
 }
 
 static void test_differential_render(void) {
     Vt* vt = make_vt(24, 80);
-    char* first = vt_render(vt);
+    const char* first = vt_render(vt);
     assert(strlen(first) > 0);
-    free(first);
-    char* idle = vt_render(vt);
+    const char* idle = vt_render(vt);
     assert(strlen(idle) == 0);
-    free(idle);
 
     vt_feed(vt, "A", 1);
-    char* one_cell = vt_render(vt);
+    const char* one_cell = vt_render(vt);
     assert(strlen(one_cell) > 0 && strlen(one_cell) < 100);
-    free(one_cell);
 
     vt_tick(vt);
-    char* still_idle = vt_render(vt);
+    const char* still_idle = vt_render(vt);
     assert(strlen(still_idle) == 0);
-    free(still_idle);
     puts("differential render OK");
 }
 
@@ -268,9 +260,8 @@ static void test_separator(void) {
     Vt* vt = make_vt(3, 20);
     vt_feed(vt, "\x1b]9903\x07", strlen("\x1b]9903\x07"));
     assert(vt_mark_active(vt, 0));
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(strstr(frame, "\x1b[48;2;255;255;255m") != NULL);
-    free(frame);
     vt_feed(vt, "\x1b]9902\x07", strlen("\x1b]9902\x07"));
     assert(!vt_mark_active(vt, 0));
     puts("separator OK");
@@ -286,10 +277,9 @@ static void test_clear_removes_marks(void) {
     vt_feed(vt, "\x1b[2J", 4); /* tput clear */
     assert(!vt_mark_active(vt, 0));
     assert(!vt_mark_active(vt, 1));
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(strstr(frame, "CLEARME") == NULL);
     assert(strstr(frame, "\x1b[48;2;255;255;255m") == NULL);
-    free(frame);
 
     vt_feed(vt, "\x1b]9901;AGAIN\x07", strlen("\x1b]9901;AGAIN\x07"));
     assert(vt_mark_active(vt, 0));
@@ -310,16 +300,14 @@ static void test_mark_reappears_in_scrollback(void) {
 
     vt_scroll(vt, 5);  // go back to the marked line
     vt->marks[0].pos = 5;
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(strstr(frame, "HL") != NULL);
     assert(vt_mark_active(vt, 0));
     assert(vt->marks[0].line_id == marked_line);
-    free(frame);
 
     vt_scroll(vt, -5);  // back to live screen
     frame = vt_render(vt);
     assert(frame != NULL);
-    free(frame);
     puts("mark in scrollback OK");
 }
 
@@ -328,22 +316,23 @@ static void test_snap_to_bottom(void) {
     vt_feed(vt, "a\nb\nc\nd\ne\n", strlen("a\nb\nc\nd\ne\n"));
     vt_scroll(vt, 3);
     assert(vt->view == 3);
-    char* scrolled = vt_render(vt);
+    const char* frame = vt_render(vt);
+    char* scrolled = malloc(strlen(frame) + 1);
+    assert(scrolled != NULL);
+    strcpy(scrolled, frame);
     vt_snap_to_bottom(vt);
     assert(vt->view == 0);
-    char* bottom = vt_render(vt);
+    const char* bottom = vt_render(vt);
     assert(strcmp(scrolled, bottom) != 0);
     free(scrolled);
-    free(bottom);
     puts("snap to bottom OK");
 }
 
 static void test_parity_gaps(void) {
     Vt* vt = make_vt(4, 10);
     vt_feed(vt, "\x1b[38;5;196mA", strlen("\x1b[38;5;196mA"));
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(strstr(frame, "\x1b[38;2;255;0;0m") != NULL);
-    free(frame);
 
     vt = make_vt(4, 10);
     vt_feed(vt, "\x1b[5n", 4);
@@ -362,7 +351,6 @@ static void test_parity_gaps(void) {
     vt_feed(vt, "\x1b[31m\x1b" "7" "\x1b[32m\x1b" "8A", 15);
     frame = vt_render(vt);
     assert(strstr(frame, "\x1b[38;2;205;0;0m") != NULL);
-    free(frame);
 
     vt = make_vt(4, 10);
     vt_feed(vt, "\x1b]0;titulo\x07", strlen("\x1b]0;titulo\x07"));
@@ -377,9 +365,8 @@ static void test_combining(void) {
     vt_feed(vt, "e\xcc\x81", 3);
     assert(vt_cell(vt, 0, 0) == 'e');
     assert(vt->cells[0][0].combining == 0x301);
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(strstr(frame, "e\xcc\x81") != NULL);
-    free(frame);
     puts("combining OK");
 }
 
@@ -387,9 +374,8 @@ static void test_utf8_mark(void) {
     Vt* vt = make_vt(3, 20);
     vt_feed(vt, "\x1b]9901;\xc3\xa9\x07", strlen("\x1b]9901;\xc3\xa9\x07"));
     for (int i = 0; i < 10; i++) vt_tick(vt);
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(strstr(frame, "\xc3\xa9") != NULL);
-    free(frame);
     puts("UTF-8 mark OK");
 }
 
@@ -409,9 +395,8 @@ static void test_new_parity_gaps(void) {
     // 24 SGR params: must not read past p[23].
     const char* hostile = "\x1b[1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;38;2;1m";
     vt_feed(vt, hostile, strlen(hostile));
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(frame != NULL);
-    free(frame);
 
     vt = make_vt(4, 20);
     vt_feed(vt, "\x1b[?2004$p", strlen("\x1b[?2004$p"));
@@ -485,13 +470,15 @@ static void test_mark_moves_in_scrollback(void) {
     vt_feed(vt, "\x1b]9901;MOVE\x07", strlen("\x1b]9901;MOVE\x07"));
     vt_feed(vt, "a\nb\nc\nd\ne\nf\n", strlen("a\nb\nc\nd\ne\nf\n"));
     vt_scroll(vt, 6);
-    char* before = vt_render(vt);
+    const char* frame = vt_render(vt);
+    char* before = malloc(strlen(frame) + 1);
+    assert(before != NULL);
+    strcpy(before, frame);
     for (int i = 0; i < 10; i++) vt_tick(vt);
     assert(vt->dirty);
-    char* after = vt_render(vt);
+    const char* after = vt_render(vt);
     assert(strcmp(before, after) != 0);
     free(before);
-    free(after);
     puts("mark moves in scrollback OK");
 }
 
@@ -532,15 +519,19 @@ static void test_elements(void) {
     reply_buffer[0] = '\0';
 
     vt_feed(vt, "\x1b]9905;https://x;ENLACE\x07", strlen("\x1b]9905;https://x;ENLACE\x07"));
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(strstr(frame, "ENLACE") != NULL);
-    free(frame);
     char host[600];
     assert(vt_take_link_host(vt, host, sizeof(host)));
     assert(strstr(host, "\x1b]8;;https://x") != NULL);
     assert(vt_element_at(vt, 0, 0) >= 0);
     assert(vt_element_click(vt, 0, 0, 0));
     assert(reply_buffer[0] == '\0');  // el evento se queda en markterm
+    char copied[64];
+    assert(vt_take_clipboard(vt, copied, sizeof(copied)));
+    assert(strcmp(copied, "https://x") == 0);
+    assert(strcmp(vt->clipboard_sel, "c") == 0);
+    assert(!vt_take_clipboard(vt, copied, sizeof(copied)));
 
     // Long url+label must still end with the OSC 8 reset.
     vt = make_vt(6, 60);
@@ -558,14 +549,12 @@ static void test_elements(void) {
     vt_feed(vt, "\x1b]9907;1;50\x07", strlen("\x1b]9907;1;50\x07"));
     frame = vt_render(vt);
     assert(strstr(frame, "50%") != NULL);
-    free(frame);
 
     reply_buffer[0] = '\0';
     vt = make_vt(6, 60);
     vt_feed(vt, "\x1b]9908;2;OK\x07", strlen("\x1b]9908;2;OK\x07"));
     frame = vt_render(vt);
     assert(strstr(frame, "[ OK ]") != NULL);
-    free(frame);
     assert(vt_element_click(vt, 0, 1, 0));
     assert(reply_buffer[0] == '\0');
 
@@ -573,13 +562,11 @@ static void test_elements(void) {
     vt_feed(vt, "\x1b]9913;3;Titulo;Cuerpo\x07", strlen("\x1b]9913;3;Titulo;Cuerpo\x07"));
     frame = vt_render(vt);
     assert(strstr(frame, "> Titulo") != NULL);
-    free(frame);
     assert(vt_element_click(vt, 0, 0, 0));
     vt->force_redraw = true;
     frame = vt_render(vt);
     assert(strstr(frame, "v Titulo") != NULL);
     assert(strstr(frame, "Cuerpo") != NULL);  // cuerpo en su propia línea
-    free(frame);
 
     reply_buffer[0] = '\0';
     vt = make_vt(6, 60);
@@ -590,6 +577,15 @@ static void test_elements(void) {
     vt_modal_feed(vt, '\r');
     assert(!vt_modal_active(vt));
     assert(reply_buffer[0] == '\0');  // markterm owns the event, no OSC eco
+
+    // Backspace en un modal borra el codepoint UTF-8 completo.
+    vt = make_vt(6, 60);
+    vt_feed(vt, "\x1b]9911;9;U:\x07", strlen("\x1b]9911;9;U:\x07"));
+    vt_modal_feed(vt, 0xc3);
+    vt_modal_feed(vt, 0xa9);
+    assert(strcmp(vt->modal_value, "\xc3\xa9") == 0);
+    vt_modal_feed(vt, 127);
+    assert(vt->modal_value[0] == '\0');
 
     reply_buffer[0] = '\0';
     vt = make_vt(6, 60);
@@ -612,7 +608,6 @@ static void test_elements(void) {
     frame = vt_render(vt);
     assert(strstr(frame, "\xc3\xa9") != NULL);
     assert(strstr(frame, "\xc3\x83\xc2\xa9") == NULL);
-    free(frame);
 
     // Disabled button does not emit a click reply.
     reply_buffer[0] = '\0';
@@ -638,9 +633,8 @@ static void test_event_rendering(void) {
             strlen("\x1b]9913;3;Resumen;cuerpo\x07"));
     assert(vt_element_click(vt, 0, 0, 0));
     vt->force_redraw = true;
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(strstr(frame, "DETALLES 3: expandido") != NULL);
-    free(frame);
 
     assert(vt_element_click(vt, 0, 0, 0));
     vt->force_redraw = true;
@@ -648,7 +642,6 @@ static void test_event_rendering(void) {
     assert(strstr(frame, "DETALLES 3: plegado") != NULL);
     assert(strstr(frame, "DEDETALLES") == NULL);
     assert(strstr(frame, "expandido") == NULL);
-    free(frame);
 
     vt = make_vt(6, 60);
     vt_feed(vt, "\x1b]9908;7;P;caf\xc3\xa9\x07",
@@ -658,7 +651,6 @@ static void test_event_rendering(void) {
     frame = vt_render(vt);
     assert(strstr(frame, "caf\xc3\xa9") != NULL);
     assert(strstr(frame, "caf\xc3\x83\xc2\xa9") == NULL);
-    free(frame);
     puts("event rendering OK");
 }
 
@@ -675,10 +667,9 @@ static void test_event_after_scroll(void) {
     int row = vt->cy;
     assert(vt_element_click(vt, row, 0, 0));
     vt->force_redraw = true;
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(strstr(frame, "ABCDEFGHIJ") != NULL);
     assert(strstr(frame, "BOTON 7: corto") != NULL);
-    free(frame);
     puts("event after scroll OK");
 }
 
@@ -706,6 +697,11 @@ static void test_new_elements(void) {
     vt = make_vt(10, 60);
     vt_feed(vt, "\x1b]9919;4;H1|H2;r1a|r1b;r2a|r2b\x07",
             strlen("\x1b]9919;4;H1|H2;r1a|r1b;r2a|r2b\x07"));
+    vt->force_redraw = true;
+    {
+        const char* table_frame = vt_render(vt);
+        assert(strstr(table_frame, "> r1a|r1b") != NULL);  // sin fila vacía
+    }
     assert(vt_element_click(vt, 0, 0, 0));
     assert(vt->marks[0].value == 1);
 
@@ -742,7 +738,7 @@ static void test_new_elements(void) {
             strlen("\x1b]9918;6;Aviso;400\x07"));
     assert(vt->marks[0].expiry == INT_MAX);
     vt_tick(vt);
-    free(vt_render(vt));
+    (void)vt_render(vt);
 
     // Un clic sobre el toast no activa el elemento que hay debajo.
     vt = make_vt(10, 60);
@@ -759,14 +755,109 @@ static void test_new_elements(void) {
     vt = make_vt(10, 60);
     vt_feed(vt, "\x1b]9918;6;Aviso;3\x07",
             strlen("\x1b]9918;6;Aviso;3\x07"));
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(strstr(frame, "\xe2\x95\xad") != NULL);  // caja del toast
-    free(frame);
     for (int i = 0; i < 4; i++) vt_tick(vt);
     frame = vt_render(vt);
     assert(strstr(frame, "\xe2\x95\xad") == NULL);
-    free(frame);
     puts("new elements OK");
+}
+
+static void test_sparkline_and_hit_widths(void) {
+    Vt* vt = make_vt(10, 60);
+    vt_feed(vt, "\x1b]9936;51;CPU;0,50,100;100\x07",
+            strlen("\x1b]9936;51;CPU;0,50,100;100\x07"));
+    VtMark* spark = find_element(vt, 51);
+    assert(spark != NULL && spark->kind == EL_SPARKLINE);
+    assert(spark->value == 100 && spark->max == 100);
+    assert(strcmp(spark->body, "0,50,100") == 0);
+    vt->force_redraw = true;
+    const char* frame = vt_render(vt);
+    assert(strstr(frame, "CPU") != NULL);
+    assert(strstr(frame, "\xe2\x96\x81") != NULL);  // ▁
+    assert(strstr(frame, "100%") != NULL);
+    // CPU + espacio + 3 muestras + " 100%" = 12 celdas.
+    assert(vt_element_at(vt, 0, 11) == 0);
+    assert(vt_element_at(vt, 0, 12) == -1);
+    assert(vt_element_click(vt, 0, 0, 0));
+    vt->force_redraw = true;
+    frame = vt_render(vt);
+    assert(strstr(frame, "SPARKLINE 51: 100%") != NULL);
+
+    vt_feed(vt, "\x1b]9929;sparkpush|51|20\x07",
+            strlen("\x1b]9929;sparkpush|51|20\x07"));
+    assert(strcmp(spark->body, "0,50,100,20") == 0);
+    assert(spark->value == 20);
+    vt_feed(vt, "\x1b]9929;sparkset|51|100,0\x07",
+            strlen("\x1b]9929;sparkset|51|100,0\x07"));
+    assert(strcmp(spark->body, "100,0") == 0);
+    assert(spark->value == 0);
+
+    // Valores fuera de rango y max inválido se normalizan.
+    vt = make_vt(10, 60);
+    vt_feed(vt, "\x1b]9936;52;X;150,-5;0\x07",
+            strlen("\x1b]9936;52;X;150,-5;0\x07"));
+    spark = find_element(vt, 52);
+    assert(spark != NULL && spark->max == 100);
+    assert(strcmp(spark->body, "100,0") == 0);
+
+    // La unidad opcional muestra el valor real (p. ej. 240ms), no un %.
+    vt = make_vt(10, 60);
+    vt_feed(vt, "\x1b]9936;53;Lat;12,240;1000;ms\x07",
+            strlen("\x1b]9936;53;Lat;12,240;1000;ms\x07"));
+    spark = find_element(vt, 53);
+    assert(spark != NULL && spark->value == 240);
+    assert(strcmp(spark->unit, "ms") == 0);
+    vt->force_redraw = true;
+    frame = vt_render(vt);
+    assert(strstr(frame, "240ms") != NULL);
+    assert(vt_element_click(vt, 0, 0, 0));
+    vt->force_redraw = true;
+    frame = vt_render(vt);
+    assert(strstr(frame, "SPARKLINE 53: 240ms") != NULL);
+
+    // El hit-test de tabla/slider/select cubre solo lo dibujado.
+    vt = make_vt(10, 60);
+    vt_feed(vt, "\x1b]9919;4;H1|H2;r1a|r1b;r2a|r2b\x07",
+            strlen("\x1b]9919;4;H1|H2;r1a|r1b;r2a|r2b\x07"));
+    assert(vt_element_at(vt, 0, 28) >= 0);
+    assert(vt_element_at(vt, 0, 29) == -1);
+
+    vt = make_vt(10, 60);
+    vt_feed(vt, "\x1b]9920;2;Volumen;50;100\x07",
+            strlen("\x1b]9920;2;Volumen;50;100\x07"));
+    assert(vt_element_at(vt, 0, 29) >= 0);
+    assert(vt_element_at(vt, 0, 30) == -1);
+
+    vt = make_vt(10, 60);
+    vt_feed(vt, "\x1b]9916;5;Color;Rojo|Verde;0\x07",
+            strlen("\x1b]9916;5;Color;Rojo|Verde;0\x07"));
+    assert(vt_element_at(vt, 0, 16) >= 0);
+    assert(vt_element_at(vt, 0, 17) == -1);
+    puts("sparkline and hit widths OK");
+}
+
+static void test_keyboard_focus(void) {
+    Vt* vt = make_vt(8, 60);
+    vt_feed(vt, "\x1b]9908;1;Uno;toast|UNO|40\x07",
+            strlen("\x1b]9908;1;Uno;toast|UNO|40\x07"));
+    vt_feed(vt, "\n\x1b]9908;2;Dos;toast|DOS|40\x07",
+            strlen("\n\x1b]9908;2;Dos;toast|DOS|40\x07"));
+    assert(!vt_focus_active(vt));
+    vt_focus_toggle(vt);
+    assert(vt_focus_active(vt));
+    assert(vt->marks[vt->focus_index].id == 1);
+    vt->force_redraw = true;
+    const char* focused = vt_render(vt);
+    assert(strstr(focused, "\x1b[4m") != NULL);  // foco subrayado
+    assert(vt_focus_step(vt, 1));
+    assert(vt->marks[vt->focus_index].id == 2);
+    assert(vt_focus_activate(vt));
+    VtMark* toast = find_element(vt, vt->toast_id);
+    assert(toast != NULL && strcmp(toast->text, "DOS") == 0);
+    vt_focus_clear(vt);
+    assert(!vt_focus_active(vt));
+    puts("keyboard focus OK");
 }
 
 static void test_details_in_scrollback(void) {
@@ -785,10 +876,9 @@ static void test_details_in_scrollback(void) {
     VtMark* d = &vt->marks[0];
     assert(d->value == 1 && d->max == 2);
     vt->force_redraw = true;
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(strstr(frame, "u") != NULL);
     assert(strstr(frame, "w") != NULL);
-    free(frame);
     puts("details in scrollback OK");
 }
 
@@ -802,10 +892,9 @@ static void test_edit_utf8_and_action_once(void) {
     assert(strcmp(vt->marks[0].body, "a\xc3\xa9") == 0);
     vt_edit_feed(vt, '\b');
     assert(strcmp(vt->marks[0].body, "a") == 0);
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(strstr(frame, "a") != NULL);
     assert(strstr(frame, "\xc3\x9f") == NULL);  // sin ß fantasma
-    free(frame);
 
     // body y action no deben ejecutarse dos veces.
     vt = make_vt(8, 60);
@@ -835,27 +924,25 @@ static void test_edittext_and_theme(void) {
 
     vt = make_vt(8, 60);
     vt_feed(vt, "\x1b]9930;1\x07", strlen("\x1b]9930;1\x07"));
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(strstr(frame, "\x1b[38;2;30;30;35m") != NULL);
-    free(frame);
     vt_feed(vt, "\x1b]9903\x07", strlen("\x1b]9903\x07"));
     vt->force_redraw = true;
     frame = vt_render(vt);
     // HR con tema: fg negro explícito sobre bg blanco, sin DEF_FG.
     assert(strstr(frame, "\x1b[38;2;0;0;0m") != NULL);
-    free(frame);
     vt_feed(vt, "\x1b]9930;0\x07", strlen("\x1b]9930;0\x07"));
     vt->force_redraw = true;
     frame = vt_render(vt);
     assert(strstr(frame, "\x1b[39m") != NULL);
-    free(frame);
     puts("edittext and theme OK");
 }
 
 static void test_radio_and_meter_edges(void) {
     Vt* vt = make_vt(6, 60);
-    vt_feed(vt, "\x1b]9923;1;Aho|Manana|Nino;0\x07",
-            strlen("\x1b]9923;1;Aho|Manana|Nino;0\x07"));
+    vt_feed(vt, "\x1b]9923;1;Aho|Manana|Nino;1\x07",
+            strlen("\x1b]9923;1;Aho|Manana|Nino;1\x07"));
+    assert(vt->marks[0].value == 1);  // la selección inicial se respeta
     const char* names[] = {"Aho", "Manana", "Nino"};
     int widths[3];
     for (int i = 0; i < 3; i++) widths[i] = 6 + (int)strlen(names[i]);
@@ -869,9 +956,8 @@ static void test_radio_and_meter_edges(void) {
     vt = make_vt(6, 60);
     vt_feed(vt, "\x1b]9928;9;CPU;2000000000;2000000000\x07",
             strlen("\x1b]9928;9;CPU;2000000000;2000000000\x07"));
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(strstr(frame, "100%") != NULL);
-    free(frame);
     puts("radio and meter edges OK");
 }
 
@@ -892,7 +978,7 @@ static void test_auto_ids_are_unique(void) {
             strlen("\x1b]9922;100000;90\x07"));
     assert(vt->marks[a].value == 90);
     assert(vt->marks[b].value == 80);
-    free(vt_render(vt));
+    (void)vt_render(vt);
 
     // Saturación: con INT_MAX ocupado, busca un id libre hacia abajo.
     vt = make_vt(6, 60);
@@ -936,7 +1022,7 @@ static void test_details_at_bottom(void) {
     assert(d->value == 1 && d->max > 0);
     assert(vt_element_click(vt, d->row, 0, 0));  // plegar
     assert(d->value == 0 && d->max == 0);
-    free(vt_render(vt));
+    (void)vt_render(vt);
     puts("details at bottom OK");
 }
 
@@ -951,7 +1037,7 @@ static void test_modal_action_keeps_cursor_row(void) {
     vt_modal_feed(vt, 'A');
     vt_modal_feed(vt, '\r');
     assert(vt_cursor_y(vt) == row);
-    free(vt_render(vt));
+    (void)vt_render(vt);
     puts("modal action keeps cursor row OK");
 }
 
@@ -960,15 +1046,29 @@ static void test_events_off_by_default(void) {
     vt->events_enabled = false;
     vt_feed(vt, "\x1b]9908;7;corto;C\x07",
             strlen("\x1b]9908;7;corto;C\x07"));
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(strstr(frame, "corto") != NULL);  // el elemento sigue dibujado
-    free(frame);
     assert(vt_element_click(vt, 0, 0, 0));
     vt->force_redraw = true;
     frame = vt_render(vt);
     assert(strstr(frame, "BOTON") == NULL);  // sin log del evento
-    free(frame);
     puts("events off by default OK");
+}
+
+static void test_dump_json(void) {
+    Vt* vt = make_vt(4, 20);
+    vt_feed(vt, "\x1b]9908;7;Go;toast|ok|40\x07", strlen("\x1b]9908;7;Go;toast|ok|40\x07"));
+    char* json = vt_dump_json(vt);
+    assert(json != NULL);
+    assert(strstr(json, "\"rows\":4") != NULL);
+    assert(strstr(json, "\"kind\":\"button\"") != NULL);
+    assert(strstr(json, "\"id\":7") != NULL);
+    assert(strstr(json, "\"text\":\"Go\"") != NULL);
+    assert(strstr(json, "\"cells\":[") != NULL);
+    assert(strstr(json, "\"cp\":") != NULL);
+    assert(strstr(json, "\"attr\":") != NULL);
+    free(json);
+    puts("dump json OK");
 }
 
 static void test_action_chains(void) {
@@ -977,9 +1077,8 @@ static void test_action_chains(void) {
             strlen("\x1b]9908;1;B;mark|A\\+B\x07"));
     assert(vt_element_click(vt, vt_cursor_y(vt), 0, 0));
     vt->force_redraw = true;
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(strstr(frame, "A+B") != NULL);
-    free(frame);
 
     vt_feed(vt, "\n\x1b]9908;2;L;link|https://h/?q=1\\+2|L\x07",
             strlen("\n\x1b]9908;2;L;link|https://h/?q=1\\+2|L\x07"));
@@ -1009,24 +1108,134 @@ static void test_floating_modal_cleanup(void) {
     Vt* vt = make_vt(5, 40);
     // Col 10 cae dentro de la caja (left=5, w=30); col 0 queda en el telón.
     vt_feed(vt, "\n\n          e\xcc\x81", strlen("\n\n          e\xcc\x81"));
-    char* before = vt_render(vt);
+    const char* before = vt_render(vt);
     assert(strstr(before, "\xcc\x81") != NULL);
-    free(before);
 
     const char* open = "\x1b]9912;7;Pregunta?\x07";
     vt_feed(vt, open, strlen(open));
-    char* frame = vt_render(vt);
+    const char* frame = vt_render(vt);
     assert(strstr(frame, "\xe2\x95\xad") != NULL);   // ╭ de la caja
     assert(strstr(frame, "\xcc\x81") == NULL);       // combining no se filtra
-    free(frame);
 
     vt_modal_feed(vt, '\r');
     frame = vt_render(vt);
     assert(strstr(frame, "\xe2\x95\xad") == NULL);   // sin residuo
     assert(strstr(frame, "\xe2\x95\xb0") == NULL);   // ╰
     assert(strstr(frame, "Pregunta?") == NULL);      // sin versión inline
-    free(frame);
     puts("floating modal cleanup OK");
+}
+
+static void test_element_styles(void) {
+    Vt* vt = make_vt(8, 60);
+
+    // Estilo pendiente: colores con nombre y hexadecimal, y atributos SGR.
+    vt_feed(vt, "\x1b]9932;sky;navy;bold,underline\x07",
+            strlen("\x1b]9932;sky;navy;bold,underline\x07"));
+    vt_feed(vt, "\x1b]9908;1;Go\x07", strlen("\x1b]9908;1;Go\x07"));
+    VtMark* button = find_element(vt, 1);
+    assert(button != NULL);
+    assert(button->style.mask == (VT_STYLE_FG | VT_STYLE_BG | VT_STYLE_ATTR));
+    assert(button->style.fg[0] == 56 && button->style.fg[1] == 189);
+    assert(button->style.bg[0] == 30 && button->style.bg[2] == 138);
+    assert(button->style.attr & VT_ATTR_BOLD);
+    assert(button->style.attr & VT_ATTR_UNDER);
+    const char* frame = vt_render(vt);
+    assert(strstr(frame, "\x1b[38;2;56;189;248m") != NULL);
+    assert(strstr(frame, "\x1b[48;2;30;58;138m") != NULL);
+
+    // Cambio por id: '-' conserva el canal previo.
+    vt_feed(vt, "\x1b]9933;1;green;-;italic\x07",
+            strlen("\x1b]9933;1;green;-;italic\x07"));
+    assert(button->style.mask == (VT_STYLE_FG | VT_STYLE_BG | VT_STYLE_ATTR));
+    assert(button->style.fg[0] == 74 && button->style.fg[1] == 222);
+    assert(button->style.bg[0] == 30);
+    assert(button->style.attr == VT_ATTR_ITALIC);
+
+    // La acción `style` pasa por el mismo dispatcher que los clics.
+    vt_feed(vt, "\x1b]9929;1;style|1|red|ink|bold\x07",
+            strlen("\x1b]9929;1;style|1|red|ink|bold\x07"));
+    assert(vt_element_click(vt, 0, 1, 0));
+    assert(button->style.fg[0] == 248 && button->style.fg[2] == 113);
+    assert(button->style.bg[0] == 2 && button->style.bg[2] == 23);
+
+    // Reset del estilo pendiente y color hexadecimal en un separador.
+    vt_feed(vt, "\x1b]9932;reset\x07", strlen("\x1b]9932;reset\x07"));
+    vt_feed(vt, "\x1b]9903\x07", strlen("\x1b]9903\x07"));
+    assert(vt->marks[1].style.mask == 0);
+    vt_feed(vt, "\x1b]9932;-;#ff00ff;none\x07",
+            strlen("\x1b]9932;-;#ff00ff;none\x07"));
+    vt_feed(vt, "\x1b]9903\x07", strlen("\x1b]9903\x07"));
+    assert(vt->marks[2].style.bg[0] == 255 && vt->marks[2].style.bg[1] == 0);
+    vt->force_redraw = true;
+    frame = vt_render(vt);
+    assert(strstr(frame, "\x1b[48;2;255;0;255m") != NULL);
+    puts("element styles OK");
+}
+
+static void test_text_element(void) {
+    Vt* vt = make_vt(6, 40);
+    const char* osc =
+        "\x1b]9932;sky;#0f172a;bold\x07"
+        "\x1b]9927;1\x07"
+        "\x1b]9934;7;Hola mundo\x07";
+    vt_feed(vt, osc, strlen(osc));
+    VtMark* text = find_element(vt, 7);
+    assert(text != NULL);
+    assert(text->kind == EL_TEXT);
+    assert(text->group == 1);
+    assert(strcmp(text->text, "Hola mundo") == 0);
+    assert(vt_element_click(vt, 0, 2, 0));  // consume el clic sin efecto
+
+    vt->force_redraw = true;
+    const char* frame = vt_render(vt);
+    assert(strstr(frame, "Hola mundo") != NULL);
+    assert(strstr(frame, "\x1b[48;2;15;23;42m") != NULL);
+
+    // Mismo id: actualiza la etiqueta en su línea, no crea otra.
+    vt_feed(vt, "\x1b]9934;7;Adios\x07", strlen("\x1b]9934;7;Adios\x07"));
+    vt->force_redraw = true;
+    frame = vt_render(vt);
+    assert(strstr(frame, "Adios") != NULL);
+    assert(strstr(frame, "Hola mundo") == NULL);
+    puts("text element OK");
+}
+
+static void test_horizontal_offset(void) {
+    Vt* vt = make_vt(6, 40);
+    vt_feed(vt, "\x1b]9935;10\x07\x1b]9934;7;Hola\x07",
+            strlen("\x1b]9935;10\x07\x1b]9934;7;Hola\x07"));
+    VtMark* text = find_element(vt, 7);
+    assert(text != NULL && text->x == 10);
+    assert(vt_element_at(vt, 0, 5) == -1);
+    assert(vt_element_at(vt, 0, 10) >= 0);
+    assert(vt_element_click(vt, 0, 11, 0));  // etiqueta estática: consume
+    vt->force_redraw = true;
+    const char* frame = vt_render(vt);
+    assert(strstr(frame, "Hola") != NULL);
+    assert(vt->shadow[0][10].cp == 'H');
+    assert(vt->shadow[0][5].cp == ' ');
+
+    // El desplazamiento es pendiente: reset afecta a los siguientes.
+    vt_feed(vt, "\x1b]9935;0\x07\x1b]9934;8;Cero\x07",
+            strlen("\x1b]9935;0\x07\x1b]9934;8;Cero\x07"));
+    assert(find_element(vt, 8)->x == 0);
+
+    // Un botón desplazado no se activa desde la izquierda del margen.
+    vt = make_vt(6, 40);
+    vt_feed(vt, "\x1b]9935;5\x07\x1b]9908;9;Ir;toast|OK|40\x07",
+            strlen("\x1b]9935;5\x07\x1b]9908;9;Ir;toast|OK|40\x07"));
+    assert(vt_element_at(vt, 0, 4) == -1);
+    assert(vt_element_click(vt, 0, 6, 0));
+    assert(vt->marks[1].active && vt->marks[1].kind == EL_TOAST);
+
+    // Un radio desplazado resuelve la opción con la columna local.
+    vt = make_vt(6, 40);
+    vt_feed(vt, "\x1b]9935;5\x07\x1b]9923;3;A|B;0\x07",
+            strlen("\x1b]9935;5\x07\x1b]9923;3;A|B;0\x07"));
+    assert(vt_element_at(vt, 0, 4) == -1);
+    assert(vt_element_click(vt, 0, 14, 0));
+    assert(vt->marks[0].value == 1);
+    puts("horizontal offset OK");
 }
 
 int main(void) {
@@ -1071,8 +1280,14 @@ int main(void) {
     test_details_at_bottom();
     test_details_in_scrollback();
     test_new_elements();
+    test_sparkline_and_hit_widths();
+    test_keyboard_focus();
+    test_dump_json();
     test_action_chains();
     test_floating_modal_cleanup();
+    test_element_styles();
+    test_text_element();
+    test_horizontal_offset();
     puts("markterm vt OK");
     return 0;
 }

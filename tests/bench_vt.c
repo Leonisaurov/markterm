@@ -31,8 +31,7 @@ int main(void) {
     start = now();
     for (int i = 0; i < 1000; i++) {
         vt_tick(&vt);
-        char* frame = vt_render(&vt);
-        free(frame);
+        (void)vt_render(&vt);
     }
     elapsed = now() - start;
     printf("vt_render (mark tick): %.1f us/frame\n", elapsed * 1e6 / 1000);
@@ -43,8 +42,7 @@ int main(void) {
     start = now();
     for (int i = 0; i < 100; i++) {
         vt_feed(&vt, bench, 65536);
-        char* frame = vt_render(&vt);
-        free(frame);
+        (void)vt_render(&vt);
     }
     elapsed = now() - start;
     printf("feed+render 64 KiB: %.1f MB/s\n", 65536.0 * 100 / elapsed / 1e6);
