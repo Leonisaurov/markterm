@@ -117,7 +117,7 @@ typedef struct {
     VtStyle style;   /* colors/attributes chosen by the host (OSC 9932/9933) */
 } VtMark;
 
-typedef struct {
+typedef struct Vt {
     VtCell cells[VT_MAX_ROWS][VT_MAX_COLS];
     VtCell alt[VT_MAX_ROWS][VT_MAX_COLS];
     VtCell history[VT_SCROLLBACK][VT_MAX_COLS];
@@ -206,6 +206,8 @@ typedef struct {
     unsigned int graphics_next_id;  /* ids 1..2^32-1 para el host */
     VtImageSlot image_slots[VT_MAX_MARKS];
     bool graphics_reset;            /* el último frame emitió CSI 2J */
+    // Hook para cambiar el modo gráfico desde una acción (main.c).
+    void (*graphics_mode_set)(struct Vt* vt, int mode);
 
     /* Differential renderer state */
     VtCell shadow[VT_MAX_ROWS][VT_MAX_COLS];

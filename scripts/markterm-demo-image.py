@@ -91,9 +91,13 @@ def main():
     style(P["on_accent"], P["good"], "bold")
     emit("9908;92;Oceano;imageload|90|%s" % ocean)
     os.write(1, b"\n")
+    style(P["on_accent"], P["accent"], "bold")
+    emit("9908;93;Modo;graphtoggle")
+    os.write(1, b"\n")
 
     reset_style()
-    print("ImageView: pulsa Aurora u Oceano para cambiar la imagen.", flush=True)
+    print("ImageView: pulsa Aurora u Oceano; pulsa Modo para kitty/unicode.",
+          flush=True)
 
 
 if __name__ == "__main__":

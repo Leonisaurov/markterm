@@ -10,4 +10,5 @@
 ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
 [ Aurora ]
 [ Oceano ]
-ImageView: pulsa Aurora u Oceano para cambiar la imagen.
+[ Modo ]
+ImageView: pulsa Aurora u Oceano; pulsa Modo para kitty/unicode.

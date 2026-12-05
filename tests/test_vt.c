@@ -1,6 +1,7 @@
 #include "../vt.h"
 
 VtMark* find_element(Vt* vt, int id);  /* internal helper */
+void run_action(Vt* vt, VtMark* m, const char* action);  /* internal helper */
 
 #define _GNU_SOURCE
 #include <assert.h>
@@ -1398,6 +1399,26 @@ static void test_kitty_graphics(void) {
     puts("kitty graphics OK");
 }
 
+static void graphtoggle_hook(Vt* vt, int mode) {
+    vt->graphics_mode = mode;
+}
+
+static void test_graphtoggle_action(void) {
+    Vt* vt = make_vt(8, 40);
+    vt->graphics_mode_set = graphtoggle_hook;
+    // Un botón cuyo body es graphtoggle, como el "Modo" del demo.
+    const char* seq = "\x1b]9908;93;Modo;graphtoggle\x07";
+    vt_feed(vt, seq, strlen(seq));
+    assert(find_element(vt, 93) != NULL);
+    // La acción sin argumentos alterna al modo contrario al actual.
+    run_action(vt, NULL, "graphtoggle");
+    assert(vt->graphics_mode == VT_GRAPHICS_KITTY);
+    run_action(vt, NULL, "graphtoggle");
+    assert(vt->graphics_mode == VT_GRAPHICS_OFF);
+    vt_deinit(vt);
+    puts("graphtoggle action OK");
+}
+
 static void test_horizontal_offset(void) {
     Vt* vt = make_vt(6, 40);
     vt_feed(vt, "\x1b]9935;10\x07\x1b]9934;7;Hola\x07",
@@ -1487,6 +1508,7 @@ int main(void) {
     test_text_element();
     test_image_element();
     test_kitty_graphics();
+    test_graphtoggle_action();
     test_horizontal_offset();
     puts("markterm vt OK");
     return 0;

@@ -377,6 +377,18 @@ static void graphics_host_write(const char* data, size_t len, void* ctx) {
     (void)write_host(data, len);
 }
 
+// Cambia el modo gráfico desde la acción graphtoggle del demo. Al pasar a
+// off se borran del host las imágenes ya transmitidas; al volver a kitty el
+// siguiente draw() retransmite las imágenes presentes.
+static void set_graphics_mode(Vt* v, int mode) {
+    if (mode == VT_GRAPHICS_OFF) {
+        vt_graphics_clear(v, graphics_host_write, NULL);
+        v->graphics_mode = VT_GRAPHICS_OFF;
+    } else {
+        v->graphics_mode = VT_GRAPHICS_KITTY;
+    }
+}
+
 static void draw(Vt* v) {
     const char* frame = vt_render(v);
     if (frame != NULL) {
@@ -462,6 +474,7 @@ int main(int argc, char** argv) {
 
     vt_init(&vt, win.ws_row, win.ws_col);
     vt.graphics_mode = vt_graphics_detect();
+    vt.graphics_mode_set = set_graphics_mode;
     vt.reply = vt_reply;
 
     ti_pty pty;

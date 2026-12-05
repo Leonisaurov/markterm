@@ -822,6 +822,13 @@ void run_single_action(Vt* vt, VtMark* action_mark, char* action) {
             vt->modal_len = 0;
             dirty_modal_rows(vt);
         }
+    } else if (strcmp(f[0], "graphtoggle") == 0 && n == 1) {
+        // Alterna entre kitty graphics y el modo unicode (bloques).
+        if (vt->graphics_mode_set != NULL) {
+            vt->graphics_mode_set(vt,
+                vt->graphics_mode == VT_GRAPHICS_KITTY ? VT_GRAPHICS_OFF
+                                                        : VT_GRAPHICS_KITTY);
+        }
     }
 }
 
