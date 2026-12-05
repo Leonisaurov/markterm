@@ -1419,6 +1419,30 @@ static void test_graphtoggle_action(void) {
     puts("graphtoggle action OK");
 }
 
+static void test_video_controls(void) {
+    Vt* vt = make_vt(8, 40);
+    // Registrar las rutas de los tres videos del demo (cadena).
+    run_action(vt, NULL,
+               "videopath|0|/tmp/v0.ppm+videopath|1|/tmp/v1.ppm"
+               "+videopath|2|/tmp/v2.ppm");
+    assert(vt->video_count == 3);
+    // video|1 fija el índice 1.
+    run_action(vt, NULL, "video|1");
+    assert(vt->video_index == 1);
+    // Adelante: índice 2; Retro: índice 1.
+    run_action(vt, NULL, "videanext");
+    assert(vt->video_index == 2);
+    run_action(vt, NULL, "videaprev");
+    assert(vt->video_index == 1);
+    // Pausa alterna.
+    run_action(vt, NULL, "videopause");
+    assert(vt->video_paused == true);
+    run_action(vt, NULL, "videopause");
+    assert(vt->video_paused == false);
+    vt_deinit(vt);
+    puts("video controls OK");
+}
+
 static void test_horizontal_offset(void) {
     Vt* vt = make_vt(6, 40);
     vt_feed(vt, "\x1b]9935;10\x07\x1b]9934;7;Hola\x07",
@@ -1509,6 +1533,7 @@ int main(void) {
     test_image_element();
     test_kitty_graphics();
     test_graphtoggle_action();
+    test_video_controls();
     test_horizontal_offset();
     puts("markterm vt OK");
     return 0;

@@ -209,8 +209,9 @@ Las acciones de un botón pueden encadenarse con `+` (un `+` literal se escribe
 `progress|0|<delta>` (id 0 = última barra creada; permite varios toolbars),
 `mark|<texto>`, `hr`, `close|<id>`, `check|<id>`, `slider|<id>|<delta>`,
 `tab|<id>|<indice>`, `row|<id>|<indice>`, `select|<id>`,
-`imageload|<id>|<ruta>` y `toast|<texto>|<ticks>`. markterm las ejecuta
-internamente, sin scripts escuchando.
+`imageload|<id>|<ruta>`, `videopath|<indice>|<ruta>`, `video|<indice>`,
+`videopause`, `videanext` y `videaprev`, y `toast|<texto>|<ticks>`. markterm
+las ejecuta internamente, sin scripts escuchando.
 
 Muestras combinadas (ejecutarlas **dentro** de markterm):
 
@@ -226,6 +227,7 @@ $ python3 scripts/markterm-demo-unfold.py            # botón crea details; el c
 $ python3 scripts/markterm-demo-app.py               # markterm Studio: app de dos columnas
 $ python3 scripts/markterm-demo-style.py             # Style Lab: paleta y estilos en vivo
 $ python3 scripts/markterm-demo-image.py             # ImageView: Aurora/Oceano con botones
+$ python3 scripts/markterm-demo-video.py            # VideoView: V1/V2/V3, Pausa, Retro, Adelante, Modo
 $ python3 scripts/markterm-video.py --demo 99 --cols 48 --rows 9 # VideoView sintético
 ```
 

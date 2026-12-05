@@ -12,6 +12,8 @@
 #define VT_SPARK_MAX 32
 #define VT_MAX_MARKS 64
 #define VT_MAX_SPAWN_FDS 8
+#define VT_PATH_MAX 512
+#define VT_VIDEO_STAGE_ID 90
 #define VT_IMAGE_MAX_BYTES (VT_MAX_COLS * VT_MAX_ROWS * 2 * 3)
 
 #define VT_ATTR_BOLD    (1u << 0)
@@ -208,6 +210,12 @@ typedef struct Vt {
     bool graphics_reset;            /* el último frame emitió CSI 2J */
     // Hook para cambiar el modo gráfico desde una acción (main.c).
     void (*graphics_mode_set)(struct Vt* vt, int mode);
+
+    /* Estado de video para demos: rutas por índice, índice activo y pausa. */
+    int video_count;
+    int video_index;
+    bool video_paused;
+    char video_paths[VT_MAX_MARKS][VT_PATH_MAX];
 
     /* Differential renderer state */
     VtCell shadow[VT_MAX_ROWS][VT_MAX_COLS];

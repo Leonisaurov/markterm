@@ -829,6 +829,32 @@ void run_single_action(Vt* vt, VtMark* action_mark, char* action) {
                 vt->graphics_mode == VT_GRAPHICS_KITTY ? VT_GRAPHICS_OFF
                                                         : VT_GRAPHICS_KITTY);
         }
+    } else if (strcmp(f[0], "videopath") == 0 && n > 2) {
+        // videopath|<indice>|<ruta>: registra la ruta del frame 0 de un video.
+        int vi = atoi(f[1]);
+        if (vi >= 0 && vi < VT_MAX_MARKS && strlen(f[2]) < VT_PATH_MAX) {
+            snprintf(vt->video_paths[vi], VT_PATH_MAX, "%s", f[2]);
+            if (vi + 1 > vt->video_count) vt->video_count = vi + 1;
+        }
+    } else if (strcmp(f[0], "video") == 0 && n > 1) {
+        // video|<indice>: fija el video activo.
+        int vi = atoi(f[1]);
+        if (vi >= 0 && vi < vt->video_count) vt->video_index = vi;
+    } else if (strcmp(f[0], "videopause") == 0 && n == 1) {
+        // Alterna la pausa del video activo.
+        vt->video_paused = !vt->video_paused;
+    } else if ((strcmp(f[0], "videanext") == 0 || strcmp(f[0], "videaprev") == 0) && n == 1) {
+        // Retroceder/Adelantar: cambian el video activo y recargan el stage.
+        if (vt->video_count > 0) {
+            if (strcmp(f[0], "videanext") == 0)
+                vt->video_index = (vt->video_index + 1) % vt->video_count;
+            else
+                vt->video_index = (vt->video_index + vt->video_count - 1) % vt->video_count;
+            VtMark* stage = find_element(vt, VT_VIDEO_STAGE_ID);
+            if (stage != NULL && stage->kind == EL_IMAGE) {
+                (void)image_load(vt, stage, vt->video_paths[vt->video_index]);
+            }
+        }
     }
 }
 

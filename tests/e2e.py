@@ -1220,6 +1220,81 @@ class MarkTermTest(unittest.TestCase):
             except OSError:
                 pass
 
+    def test_video_demo_buttons_change_stage(self):
+        import signal
+        import tempfile
+        if not hasattr(signal, "SIGUSR1"):
+            self.skipTest("SIGUSR1 no disponible")
+        fd, state_path = tempfile.mkstemp(prefix="markterm-video-",
+                                          suffix=".json")
+        os.close(fd)
+        master, proc = self.spawn(
+            ["--dump-state", state_path, "bash", "--norc", "-i"], events=False)
+        out = bytearray()
+        try:
+            os.write(master, b"echo READY\n")
+            self.expect_text(master, out, "READY", timeout=10)
+            os.write(master, b"python3 scripts/markterm-demo-video.py\n")
+
+            def snapshot():
+                out.extend(self.drain(master, 0.2))
+                try:
+                    os.unlink(state_path)
+                except OSError:
+                    pass
+                proc.send_signal(signal.SIGUSR1)
+                return self.wait_state(state_path)
+
+            first = None
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                state = snapshot()
+                if state is None:
+                    continue
+                labels = {e["text"] for e in state["elements"]
+                          if e["kind"] == "button"}
+                if (any(e["kind"] == "image" for e in state["elements"])
+                        and {"V1", "V2", "Pausa", "Retro",
+                             "Adelante"} <= labels):
+                    first = state
+                    break
+            self.assertIsNotNone(first, "la demo no registró video ni botones")
+            image = next(e for e in first["elements"] if e["kind"] == "image")
+            top = first["rows_data"][image["row"]]["cells"][0]
+            before = (top["fg"], top["bg"])
+            button = next(e for e in first["elements"]
+                          if e["kind"] == "button" and e["text"] == "V2")
+
+            os.write(master, b"\x1b[<0;%d;%dM" %
+                     (button["x"] + 2, button["row"] + 1))
+            second = None
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                state = snapshot()
+                if state is None:
+                    continue
+                image = next((e for e in state["elements"]
+                              if e["kind"] == "image"), None)
+                if image is None:
+                    continue
+                top = state["rows_data"][image["row"]]["cells"][0]
+                if (top["fg"], top["bg"]) != before:
+                    second = state
+                    break
+            self.assertIsNotNone(second, "la imagen no cambió al pulsar V2")
+            image = next(e for e in second["elements"] if e["kind"] == "image")
+            top = second["rows_data"][image["row"]]["cells"][0]
+            self.assertNotEqual((top["fg"], top["bg"]), before)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+            try:
+                os.unlink(state_path)
+            except OSError:
+                pass
+
     def test_video_demo_animates(self):
         master, proc = self.spawn([], events=False)
         out = bytearray()
