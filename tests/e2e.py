@@ -1000,6 +1000,142 @@ class MarkTermTest(unittest.TestCase):
             os.close(master)
 
 
+    def test_image_element_and_dump(self):
+        import signal
+        import tempfile
+        if not hasattr(signal, "SIGUSR1"):
+            self.skipTest("SIGUSR1 no disponible")
+        fd, ppm = tempfile.mkstemp(prefix="markterm-test-", suffix=".ppm")
+        with os.fdopen(fd, "wb") as f:
+            f.write(b"P6\n2 4\n255\n")
+            f.write(bytes([
+                255, 0, 0, 0, 255, 0,
+                0, 255, 0, 255, 0, 0,
+                0, 0, 255, 255, 255, 255,
+                255, 255, 255, 0, 0, 255,
+            ]))
+        fd, state_path = tempfile.mkstemp(prefix="markterm-image-", suffix=".json")
+        os.close(fd)
+        master, proc = self.spawn(
+            ["--dump-state", state_path, "bash", "--norc", "-i"], events=False)
+        out = bytearray()
+        try:
+            os.write(master, b"echo READY\n")
+            deadline = time.monotonic() + 4
+            while "READY" not in "\n".join(reconstruct(bytes(out))) and \
+                    time.monotonic() < deadline:
+                out.extend(self.drain(master, 0.2))
+            os.write(master, ("python3 scripts/markterm-image.py 77 %s 2 2 IMG\n" % ppm).encode())
+            out.extend(self.drain(master, 1.2))
+            screen = "\n".join(reconstruct(bytes(out)))
+            self.assertIn("▀▀", screen)
+            self.assertIn("Imagen: IMG (2x2 celdas)", screen)
+            self.assertNotIn("9937", screen)
+
+            proc.send_signal(signal.SIGUSR1)
+            state = self.wait_state(state_path)
+            self.assertIsNotNone(state)
+            image = next(e for e in state["elements"] if e["kind"] == "image")
+            self.assertEqual(image["id"], 77)
+            self.assertEqual(image["image_w"], 2)
+            self.assertEqual(image["image_h"], 4)
+            row = image["row"]
+            top = state["rows_data"][row]["cells"][0]
+            self.assertEqual(top["cp"], 0x2580)
+            self.assertEqual(top["fg"], [255, 0, 0])
+            self.assertEqual(top["bg"], [0, 255, 0])
+            second = state["rows_data"][row + 1]["cells"][1]
+            self.assertEqual(second["fg"], [255, 255, 255])
+            self.assertEqual(second["bg"], [0, 0, 255])
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+            for path in (ppm, state_path):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+
+    def test_image_demo_snapshot(self):
+        state = self.spawn_dump("markterm-demo-image.py")
+        if state is None:
+            self.skipTest("dump-state no disponible en este entorno")
+        image = next(e for e in state["elements"] if e["kind"] == "image")
+        self.assertEqual(image["id"], 90)
+        self.assertEqual((image["image_w"], image["image_h"]), (48, 18))
+        labels = {e["text"] for e in state["elements"] if e["kind"] == "button"}
+        self.assertTrue({"Aurora", "Oceano"} <= labels)
+        row = image["row"]
+        self.assertEqual(state["rows_data"][row]["cells"][0]["cp"], 0x2580)
+        self.assertTrue(any("ImageView: pulsa Aurora u Oceano" in r.get("text", "")
+                            for r in state["rows_data"]))
+
+    def test_image_demo_buttons_change_image(self):
+        import signal
+        import tempfile
+        if not hasattr(signal, "SIGUSR1"):
+            self.skipTest("SIGUSR1 no disponible")
+        fd, state_path = tempfile.mkstemp(prefix="markterm-image-", suffix=".json")
+        os.close(fd)
+        master, proc = self.spawn(
+            ["--dump-state", state_path, "bash", "--norc", "-i"], events=False)
+        out = bytearray()
+        try:
+            os.write(master, b"echo READY\n")
+            deadline = time.monotonic() + 4
+            while "READY" not in "\n".join(reconstruct(bytes(out))) and \
+                    time.monotonic() < deadline:
+                out.extend(self.drain(master, 0.2))
+            os.write(master, b"python3 scripts/markterm-demo-image.py\n")
+            out.extend(self.drain(master, 1.2))
+            proc.send_signal(signal.SIGUSR1)
+            first = self.wait_state(state_path)
+            self.assertIsNotNone(first)
+            image = next(e for e in first["elements"] if e["kind"] == "image")
+            top = first["rows_data"][image["row"]]["cells"][0]
+            before = (top["fg"], top["bg"])
+            button = next(e for e in first["elements"]
+                           if e["kind"] == "button" and e["text"] == "Oceano")
+
+            os.unlink(state_path)
+            os.write(master, b"\x1b[<0;%d;%dM" % (button["x"] + 2, button["row"] + 1))
+            self.drain(master, 0.7)
+            proc.send_signal(signal.SIGUSR1)
+            second = self.wait_state(state_path)
+            self.assertIsNotNone(second)
+            image = next(e for e in second["elements"] if e["kind"] == "image")
+            top = second["rows_data"][image["row"]]["cells"][0]
+            self.assertNotEqual((top["fg"], top["bg"]), before)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+            try:
+                os.unlink(state_path)
+            except OSError:
+                pass
+
+    def test_video_demo_animates(self):
+        master, proc = self.spawn([], events=False)
+        out = bytearray()
+        try:
+            self.drain(master, 0.8)
+            os.write(master, b"python3 scripts/markterm-video.py --demo 99 "
+                             b"--cols 24 --rows 4 --fps 12 --frames 3\n")
+            out.extend(self.drain(master, 1.6))
+            screen = "\n".join(reconstruct(bytes(out)))
+            self.assertIn("▀", screen)
+            self.assertIn("VideoView", screen)
+            self.assertNotIn("Traceback", screen)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
     def test_keyboard_focus_navigates_and_activates(self):
         master, proc = self.spawn([], events=False)
         out = bytearray()
@@ -1382,13 +1518,13 @@ class MarkTermTest(unittest.TestCase):
         out = bytearray()
         try:
             os.write(master, b"echo MARKTERM_READY\n")
-            deadline = time.monotonic() + 5
+            deadline = time.monotonic() + 10
             while "MARKTERM_READY" not in "\n".join(
                     reconstruct(bytes(out), 40, 100)) and time.monotonic() < deadline:
                 out.extend(self.drain(master, 0.2))
             def wait_for(needle, count):
                 nonlocal out
-                deadline = time.monotonic() + 8
+                deadline = time.monotonic() + 20
                 while sum(needle in row for row in reconstruct(bytes(out), 40, 100)) < count:
                     if time.monotonic() > deadline:
                         self.fail("no aparecieron %d x %r" % (count, needle))

@@ -51,6 +51,7 @@ def main():
         "markterm-demo-settings.py",
         "markterm-gallery.py",
         "markterm-demo-style.py",
+        "markterm-demo-image.py",
         "markterm-demo-app.py",
     ]
     outdir = ROOT / "tests" / "golden"

@@ -8,6 +8,7 @@ VtMark* find_element(Vt* vt, int id);  /* internal helper */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static char reply_buffer[128];
 
@@ -1200,6 +1201,83 @@ static void test_text_element(void) {
     puts("text element OK");
 }
 
+static void write_test_ppm(const char* path, const unsigned char* pixels) {
+    FILE* f = fopen(path, "wb");
+    assert(f != NULL);
+    assert(fputs("P6\n2 4\n255\n", f) >= 0);
+    assert(fwrite(pixels, 1, 2 * 4 * 3, f) == 2 * 4 * 3);
+    fclose(f);
+}
+
+static void test_image_element(void) {
+    const char* path = "/tmp/markterm-test-image.ppm";
+    // Dos píxeles de ancho por cuatro de alto: dos filas de celdas con
+    // medios bloques (rojo/verde arriba, azul/blanco abajo).
+    const unsigned char pixels[2 * 4 * 3] = {
+        255, 0, 0,   0, 255, 0,
+        0, 255, 0,   255, 0, 0,
+        0, 0, 255,   255, 255, 255,
+        255, 255, 255, 0, 0, 255,
+    };
+    write_test_ppm(path, pixels);
+
+    Vt* vt = make_vt(8, 40);
+    char seq[256];
+    snprintf(seq, sizeof(seq), "\x1b]9937;77;Foto;%s\x07", path);
+    vt_feed(vt, seq, strlen(seq));
+    VtMark* m = find_element(vt, 77);
+    assert(m != NULL && m->kind == EL_IMAGE);
+    assert(m->active && m->image_w == 2 && m->image_h == 4);
+    assert(strcmp(m->text, "Foto") == 0);
+
+    vt->force_redraw = true;
+    const char* frame = vt_render(vt);
+    assert(strstr(frame, "\xe2\x96\x80") != NULL);       // ▀
+    assert(strstr(frame, "38;2;255;0;0") != NULL);        // fg rojo
+    assert(strstr(frame, "48;2;0;255;0") != NULL);        // bg verde
+    assert(vt_element_at(vt, 0, 0) == 0);
+    assert(vt_element_at(vt, 1, 1) == 0);                  // segunda fila
+    assert(vt_element_at(vt, 1, 2) == -1);                 // fuera del ancho
+    assert(vt_element_click(vt, 0, 0, 0));                 // estático: consume
+
+    // El mismo id recarga la imagen en su línea, sin crear otro elemento.
+    const unsigned char blue[2 * 4 * 3] = {
+        0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255,
+        0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255,
+    };
+    write_test_ppm(path, blue);
+    vt_feed(vt, seq, strlen(seq));
+    assert(find_element(vt, 77) == m);
+    assert(m->image_pixels != NULL && m->image_h == 4);
+    vt->force_redraw = true;
+    frame = vt_render(vt);
+    assert(strstr(frame, "38;2;0;0;255") != NULL);
+
+    // La acción interna imageload recarga sin crear otro elemento.
+    write_test_ppm(path, pixels);
+    snprintf(seq, sizeof(seq), "\x1b]9929;imageload|77|%s\x07", path);
+    vt_feed(vt, seq, strlen(seq));
+    assert(find_element(vt, 77) == m);
+    vt->force_redraw = true;
+    frame = vt_render(vt);
+    assert(strstr(frame, "38;2;255;0;0") != NULL);
+
+    // Una recarga inválida conserva la imagen anterior.
+    char bad[256];
+    snprintf(bad, sizeof(bad), "\x1b]9937;77;Foto;/no/existe.ppm\x07");
+    vt_feed(vt, bad, strlen(bad));
+    assert(m->active && m->image_pixels != NULL);
+
+    char* json = vt_dump_json(vt);
+    assert(strstr(json, "\"kind\":\"image\"") != NULL);
+    assert(strstr(json, "\"image_w\":2") != NULL);
+    free(json);
+
+    vt_deinit(vt);
+    remove(path);
+    puts("image element OK");
+}
+
 static void test_horizontal_offset(void) {
     Vt* vt = make_vt(6, 40);
     vt_feed(vt, "\x1b]9935;10\x07\x1b]9934;7;Hola\x07",
@@ -1287,6 +1365,7 @@ int main(void) {
     test_floating_modal_cleanup();
     test_element_styles();
     test_text_element();
+    test_image_element();
     test_horizontal_offset();
     puts("markterm vt OK");
     return 0;

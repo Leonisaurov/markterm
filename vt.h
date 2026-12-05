@@ -12,6 +12,7 @@
 #define VT_SPARK_MAX 32
 #define VT_MAX_MARKS 64
 #define VT_MAX_SPAWN_FDS 8
+#define VT_IMAGE_MAX_BYTES (VT_MAX_COLS * VT_MAX_ROWS * 2 * 3)
 
 #define VT_ATTR_BOLD    (1u << 0)
 #define VT_ATTR_FAINT   (1u << 1)
@@ -72,6 +73,7 @@ typedef enum {
     EL_EDIT,
     EL_SPARKLINE,
     EL_TEXT,
+    EL_IMAGE,
 } VtElementKind;
 
 typedef struct {
@@ -95,6 +97,8 @@ typedef struct {
     char action[VT_MARK_TEXT];  /* acción genérica (OSC 9929) */
     uint32_t codepoints[VT_MARK_TEXT]; /* decoded UTF-8 codepoints */
     bool active;
+    int image_w, image_h;       /* píxeles RGB (1 columna × 2 filas por celda) */
+    uint8_t* image_pixels;      /* owned; VT_IMAGE_MAX_BYTES como máximo */
     VtStyle style;   /* colors/attributes chosen by the host (OSC 9932/9933) */
 } VtMark;
 

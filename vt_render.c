@@ -277,7 +277,8 @@ static void build_toast(Vt* vt) {
     }
 }
 
-static VtCell rendered_cell(Vt* vt, int r, int c, uint64_t mark_mask) {
+static VtCell rendered_cell(Vt* vt, int r, int c, uint64_t mark_mask,
+                            uint64_t image_mask) {
     VtCell cell;
     VtCell* row = row_at(vt, r);
     if (row == NULL) clear_cell(&cell);
@@ -322,7 +323,7 @@ static VtCell rendered_cell(Vt* vt, int r, int c, uint64_t mark_mask) {
     }
 
     // Non-VT elements follow their line_id, including into the scrollback.
-    if (mark_mask == 0) return cell;
+    if (mark_mask == 0 && image_mask == 0) return cell;
     uint64_t mask = mark_mask;
     while (mask != 0) {
         int i = __builtin_ctzll(mask);
@@ -621,6 +622,27 @@ static VtCell rendered_cell(Vt* vt, int r, int c, uint64_t mark_mask) {
         }
         focus_style(vt, m, &cell);
     }
+    if (image_mask != 0) {
+        for (int i = VT_MAX_MARKS - 1; i >= 0; i--) {
+            if ((image_mask & ((uint64_t)1 << i)) == 0) continue;
+            VtMark* m = &vt->marks[i];
+            int lr = r - m->row;
+            int lc = c - m->x;
+            int rows = (m->image_h + 1) / 2;
+            if (lr < 0 || lr >= rows || lc < 0 || lc >= m->image_w) continue;
+            int py = lr * 2;
+            const uint8_t* top = m->image_pixels +
+                                 ((size_t)py * (size_t)m->image_w + (size_t)lc) * 3;
+            const uint8_t* bottom = top + (size_t)m->image_w * 3;
+            cell.cp = 0x2580;  // ▀: píxel superior en fg, inferior en bg
+            cell.combining = 0;
+            cell.attr = 0;
+            memcpy(cell.fg, top, 3);
+            if (py + 1 < m->image_h) memcpy(cell.bg, bottom, 3);
+            else memcpy(cell.bg, top, 3);
+            return cell;
+        }
+    }
     if (vt->modal_h > 0) cell.attr |= VT_ATTR_FAINT;  // backdrop atenuado
     return cell;
 }
@@ -651,18 +673,28 @@ const char* vt_render(Vt* vt) {
     }
 
     // Precompute rows that can be overlaid, so the hot per-cell loop never
-    // scans the mark table when no mark is on that row.
+    // scans the mark table when no mark is on that row. Las imágenes ocupan
+    // varias filas y se dibujan después de los elementos de una línea.
     uint64_t mark_mask[VT_MAX_ROWS];
+    uint64_t image_mask[VT_MAX_ROWS];
     memset(mark_mask, 0, sizeof(mark_mask));
+    memset(image_mask, 0, sizeof(image_mask));
     for (int i = 0; i < VT_MAX_MARKS; i++) {
-        if (!vt->marks[i].active || !group_visible(vt, &vt->marks[i])) continue;
-        int id = vt->marks[i].line_id;
+        VtMark* m = &vt->marks[i];
+        if (!m->active || !group_visible(vt, m)) continue;
+        int top = -1;
         for (int r = 0; r < vt->rows; r++) {
-            if (line_id_at(vt, r) == id) {
-                mark_mask[r] |= (uint64_t)1 << i;
-                break;
-            }
+            if (line_id_at(vt, r) == m->line_id) { top = r; break; }
         }
+        if (top < 0) continue;
+        m->row = top;
+        if (m->kind == EL_IMAGE) {
+            int rows = (m->image_h + 1) / 2;
+            for (int r = top; r < top + rows && r < vt->rows; r++)
+                image_mask[r] |= (uint64_t)1 << i;
+            continue;
+        }
+        mark_mask[top] |= (uint64_t)1 << i;
     }
 
     bool wrote_cells = false;
@@ -676,7 +708,7 @@ const char* vt_render(Vt* vt) {
         if (!full && !vt->dirty_rows[r]) continue;
         vt->dirty_rows[r] = false;
         for (int c = 0; c < vt->cols; c++) {
-            VtCell cell = rendered_cell(vt, r, c, mark_mask[r]);
+            VtCell cell = rendered_cell(vt, r, c, mark_mask[r], image_mask[r]);
             if (!full && cell_equal(&cell, &vt->shadow[r][c])) {
                 in_run = false;
                 continue;
@@ -777,6 +809,7 @@ static const char* kind_name(int kind) {
         case EL_EDIT: return "edit";
         case EL_SPARKLINE: return "sparkline";
         case EL_TEXT: return "text";
+        case EL_IMAGE: return "image";
         default: return "none";
     }
 }
@@ -808,9 +841,10 @@ char* vt_dump_json(Vt* vt) {
         }
         n = snprintf(tmp, sizeof(tmp),
                      "{\"index\":%d,\"kind\":\"%s\",\"id\":%d,\"row\":%d,"
-                     "\"line_id\":%d,\"x\":%d,\"value\":%d,\"max\":%d,\"group\":%d,",
+                     "\"line_id\":%d,\"x\":%d,\"value\":%d,\"max\":%d,\"group\":%d,"
+                     "\"image_w\":%d,\"image_h\":%d,",
                      i, kind_name(m->kind), m->id, row, m->line_id, m->x,
-                     m->value, m->max, m->group);
+                     m->value, m->max, m->group, m->image_w, m->image_h);
         if (n > 0) append(&buf, &len, &cap, tmp, (size_t)n);
         append(&buf, &len, &cap, "\"text\":", 7); json_str(&buf, &len, &cap, m->text);
         append(&buf, &len, &cap, ",\"body\":", 8); json_str(&buf, &len, &cap, m->body);
@@ -820,16 +854,25 @@ char* vt_dump_json(Vt* vt) {
     append(&buf, &len, &cap, "],\"rows_data\":[", 15);
 
     uint64_t mark_mask[VT_MAX_ROWS];
+    uint64_t image_mask[VT_MAX_ROWS];
     memset(mark_mask, 0, sizeof(mark_mask));
+    memset(image_mask, 0, sizeof(image_mask));
     for (int i = 0; i < VT_MAX_MARKS; i++) {
-        if (!vt->marks[i].active || !group_visible(vt, &vt->marks[i])) continue;
-        int id = vt->marks[i].line_id;
+        VtMark* m = &vt->marks[i];
+        if (!m->active || !group_visible(vt, m)) continue;
+        int top = -1;
         for (int r = 0; r < vt->rows; r++) {
-            if (line_id_at(vt, r) == id) {
-                mark_mask[r] |= (uint64_t)1 << i;
-                break;
-            }
+            if (line_id_at(vt, r) == m->line_id) { top = r; break; }
         }
+        if (top < 0) continue;
+        m->row = top;
+        if (m->kind == EL_IMAGE) {
+            int rows = (m->image_h + 1) / 2;
+            for (int r = top; r < top + rows && r < vt->rows; r++)
+                image_mask[r] |= (uint64_t)1 << i;
+            continue;
+        }
+        mark_mask[top] |= (uint64_t)1 << i;
     }
     for (int r = 0; r < vt->rows; r++) {
         if (r > 0) append(&buf, &len, &cap, ",", 1);
@@ -838,7 +881,7 @@ char* vt_dump_json(Vt* vt) {
         size_t p = 0;
         VtCell rcells[VT_MAX_COLS];
         for (int c = 0; c < vt->cols; c++) {
-            VtCell cell = rendered_cell(vt, r, c, mark_mask[r]);
+            VtCell cell = rendered_cell(vt, r, c, mark_mask[r], image_mask[r]);
             rcells[c] = cell;
             uint32_t cp = cell.cp ? cell.cp : ' ';
             if (cp < 0x80) line[p++] = (char)cp;

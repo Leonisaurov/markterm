@@ -58,6 +58,7 @@ void set_mark(Vt* vt, const char* text) {
     for (int i = 0; i < VT_MAX_MARKS; i++) {
         VtMark* m = &vt->marks[i];
         if (!m->active) {
+            image_release(m);
             memset(m, 0, sizeof(*m));
             m->row = vt->cy;
             m->line_id = vt->line_ids[vt->cy];
@@ -84,6 +85,7 @@ VtMark* alloc_element(Vt* vt, int kind, int id) {
     for (int i = 0; i < VT_MAX_MARKS; i++) {
         VtMark* m = &vt->marks[i];
         if (!m->active) {
+            image_release(m);
             memset(m, 0, sizeof(*m));
             m->row = vt->cy;
             m->line_id = vt->line_ids[vt->cy];
@@ -120,6 +122,7 @@ void set_separator(Vt* vt) {
     for (int i = 0; i < VT_MAX_MARKS; i++) {
         VtMark* m = &vt->marks[i];
         if (!m->active) {
+            image_release(m);
             memset(m, 0, sizeof(*m));
             m->row = vt->cy;
             m->line_id = vt->line_ids[vt->cy];
@@ -136,6 +139,7 @@ void clear_marks(Vt* vt) {
     for (int m = 0; m < VT_MAX_MARKS; m++) {
         if (!vt->marks[m].active) continue;
         mark_dirty_for_line(vt, vt->marks[m].line_id);
+        image_release_dirty(vt, &vt->marks[m]);
         vt->marks[m].active = false;
     }
     vt->focus_mode = false;
@@ -146,10 +150,121 @@ void clear_marks_on_row(Vt* vt, int row) {
     int line_id = vt->line_ids[row];
     for (int m = 0; m < VT_MAX_MARKS; m++) {
         if (vt->marks[m].active && vt->marks[m].line_id == line_id) {
+            image_release_dirty(vt, &vt->marks[m]);
             vt->marks[m].active = false;
             mark_dirty(vt, vt->marks[m].row);
         }
     }
+}
+
+static int element_top_row(const Vt* vt, const VtMark* m) {
+    for (int r = 0; r < vt->rows; r++) {
+        if (line_id_at((Vt*)vt, r) == m->line_id) return r;
+    }
+    return -1;
+}
+
+static void image_dirty_rows(Vt* vt, const VtMark* m) {
+    if (m->image_pixels == NULL || m->image_h <= 0) return;
+    int top = element_top_row(vt, m);
+    if (top < 0) return;
+    int rows = (m->image_h + 1) / 2;
+    for (int r = top; r < top + rows && r < vt->rows; r++) mark_dirty(vt, r);
+}
+
+void image_release(VtMark* m) {
+    free(m->image_pixels);
+    m->image_pixels = NULL;
+    m->image_w = 0;
+    m->image_h = 0;
+}
+
+void image_release_dirty(Vt* vt, VtMark* m) {
+    image_dirty_rows(vt, m);
+    image_release(m);
+}
+
+static bool ppm_token(FILE* f, char* out, size_t cap) {
+    int ch = EOF;
+    for (;;) {
+        ch = fgetc(f);
+        if (ch == EOF) return false;
+        if (isspace(ch)) continue;
+        if (ch == '#') {
+            while ((ch = fgetc(f)) != EOF && ch != '\n') {}
+            continue;
+        }
+        break;
+    }
+    size_t n = 0;
+    while (ch != EOF && !isspace(ch)) {
+        if (n + 1 < cap) out[n++] = (char)ch;
+        ch = fgetc(f);
+    }
+    if (ch != EOF) ungetc(ch, f);
+    out[n] = '\0';
+    return n > 0;
+}
+
+static bool ppm_int(FILE* f, int* out) {
+    char token[32];
+    if (!ppm_token(f, token, sizeof(token))) return false;
+    char* end = NULL;
+    long value = strtol(token, &end, 10);
+    if (end == token || *end != '\0' || value < 0 || value > INT_MAX) return false;
+    *out = (int)value;
+    return true;
+}
+
+static bool load_ppm(const char* path, uint8_t** pixels, int* width, int* height) {
+    FILE* f = fopen(path, "rb");
+    if (f == NULL) return false;
+    char magic[8];
+    bool ok = ppm_token(f, magic, sizeof(magic)) && strcmp(magic, "P6") == 0 &&
+              ppm_int(f, width) && ppm_int(f, height);
+    int maxval = 0;
+    ok = ok && ppm_int(f, &maxval) && maxval == 255;
+    if (!ok || *width <= 0 || *height <= 0 ||
+        *width > VT_MAX_COLS || *height > VT_MAX_ROWS * 2) {
+        fclose(f);
+        return false;
+    }
+    size_t size = (size_t)*width * (size_t)*height * 3;
+    if (size > VT_IMAGE_MAX_BYTES) { fclose(f); return false; }
+
+    // El raster empieza tras un único separador. Conservar un \n extra de
+    // CRLF sin comerse un byte de píxel que casualmente sea espacio.
+    int sep = fgetc(f);
+    if (sep == '\r') {
+        int next = fgetc(f);
+        if (next != '\n' && next != EOF) ungetc(next, f);
+    } else if (sep == EOF || !isspace(sep)) {
+        fclose(f);
+        return false;
+    }
+
+    uint8_t* data = malloc(size);
+    if (data == NULL) { fclose(f); return false; }
+    if (fread(data, 1, size, f) != size) {
+        free(data);
+        fclose(f);
+        return false;
+    }
+    fclose(f);
+    *pixels = data;
+    return true;
+}
+
+bool image_load(Vt* vt, VtMark* m, const char* path) {
+    uint8_t* pixels = NULL;
+    int width = 0, height = 0;
+    if (!load_ppm(path, &pixels, &width, &height)) return false;
+    image_release_dirty(vt, m);
+    m->image_pixels = pixels;
+    m->image_w = width;
+    m->image_h = height;
+    image_dirty_rows(vt, m);
+    return true;
 }
 
 bool vt_has_active_marks(const Vt* vt) {
@@ -352,6 +467,7 @@ static void badge_upsert(Vt* vt, int id, const char* text, const char* action) {
         for (int i = 0; i < VT_MAX_MARKS; i++) {
             VtMark* mm = &vt->marks[i];
             if (!mm->active) {
+                image_release(mm);
                 memset(mm, 0, sizeof(*mm));
                 mm->row = vt->cy;
                 mm->line_id = vt->line_ids[vt->cy];
@@ -452,6 +568,14 @@ void run_single_action(Vt* vt, VtMark* action_mark, char* action) {
         VtMark* m = find_element(vt, atoi(f[1]));
         if (m != NULL && m->kind == EL_SPARKLINE) {
             sparkline_set(m, f[2], m->max);
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strcmp(f[0], "imageload") == 0 && n > 2) {
+        // Recarga una imagen ya visible; permite selectores y VideoView sin
+        // crear elementos nuevos ni mover el cursor.
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && m->kind == EL_IMAGE && image_load(vt, m, f[2])) {
             mark_dirty_for_line(vt, m->line_id);
             vt->dirty = true;
         }
@@ -687,6 +811,7 @@ void run_single_action(Vt* vt, VtMark* action_mark, char* action) {
         VtMark* m = find_element(vt, id);
         if (m != NULL) {
             mark_dirty_for_line(vt, m->line_id);
+            image_release_dirty(vt, m);
             m->active = false;
         }
         if (vt->modal_active && vt->modal_id == id) {
@@ -803,7 +928,7 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
     if (idx < 0) return false;
     VtMark* m = &vt->marks[idx];
 
-    if (m->kind == EL_TEXT) return true;  // etiqueta estática: consume el clic
+    if (m->kind == EL_TEXT || m->kind == EL_IMAGE) return true;  // estáticos
     if (m->kind == EL_LINK) {
         copy_to_clipboard(vt, m->url);
         char out[VT_MARK_TEXT + 32];
@@ -1323,6 +1448,8 @@ static int element_visual_width(const Vt* vt, const VtMark* m) {
                    decode_utf8(m->body, NULL, 0) + 5;
         case EL_SPARKLINE:
             return sparkline_width(m);
+        case EL_IMAGE:
+            return m->image_w;
         default:
             return 0;
     }
@@ -1335,7 +1462,15 @@ int vt_element_at(const Vt* vt, int row, int col) {
     // resolve in the same order.
     for (int i = VT_MAX_MARKS - 1; i >= 0; i--) {
         const VtMark* m = &vt->marks[i];
-        if (!m->active || !group_visible(vt, m) || m->line_id != line_id) continue;
+        if (!m->active || !group_visible(vt, m)) continue;
+        if (m->kind == EL_IMAGE) {
+            int top = element_top_row(vt, m);
+            int rows = (m->image_h + 1) / 2;
+            if (top < 0 || row < top || row >= top + rows) continue;
+            if (col >= m->x && col - m->x < m->image_w) return i;
+            continue;
+        }
+        if (m->line_id != line_id) continue;
         if (col < m->x) continue;
         if (col - m->x < element_visual_width(vt, m)) return i;
     }

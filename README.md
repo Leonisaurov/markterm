@@ -2,7 +2,7 @@
 
 A terminal that stays faithful to VT/xterm behaviour but understands a
 **private OSC family** for registering inline elements: `<mark>`, links,
-progress bars, buttons, forms, tables and a Unicode `<sparkline>`, among others.
+progress bars, buttons, forms, tables, Unicode `<sparkline>`, truecolor `<image>` and an `<image>`-based VideoView, among others.
 Elements are anchored to stable lines, survive scrollback, and never modify the
 underlying VT model. Scrollback (`Shift+PgUp`/`PgDn`) and normal terminal
 semantics are preserved; everything else is standard.
@@ -105,6 +105,9 @@ $ python3 scripts/markterm-toast.py 4 Aviso 60
 $ python3 scripts/markterm-table.py 5 'Nombre|Edad' 'Ana|30' 'Luis|40'
 $ python3 scripts/markterm-slider.py 6 Volumen 50 100
 $ python3 scripts/markterm-sparkline.py 7 CPU 12,30,24,55,70 100
+$ python3 scripts/markterm-image.py 8 foto.png 50
+$ python3 scripts/markterm-video.py 9 video.mp4 --cols 48 --rows 9 --fps 10
+$ python3 scripts/markterm-video.py --demo 9 --cols 48 --rows 9 --frames 60
 ```
 
 `$ python3 scripts/markterm-demo-http.py` (cliente HTTP no bloqueante, con
@@ -161,14 +164,33 @@ porcentaje; con unidad muestra el valor real, por ejemplo `240ms`. Conserva
 las últimas 32 muestras; el clic muestra el valor actual. Es ideal para CPU,
 latencia o tendencias sin ocupar varias filas.
 
+`<image>` dibuja una imagen local en color verdadero: `OSC 9937;<id>;<etiqueta>;<ruta> BEL`.
+La ruta debe apuntar a un PPM P6 (el script `markterm-image.py` convierte antes
+PNG/JPEG con Pillow y también acepta PPM sin dependencias). Cada celda usa `▀`:
+el píxel superior va en el color de primer plano y el inferior en el de fondo,
+con dos filas de píxeles por fila de terminal. El overlay ocupa varias filas,
+sobrevive al scrollback y no modifica el modelo VT. Registrar el mismo `id`
+recarga la imagen en su línea. La acción interna `imageload|<id>|<ruta>` hace
+lo mismo desde un botón, lo que permite selectores como la demo (Aurora/Oceano)
+sin que el hijo tenga que volver a escribir.
+
+### VideoView
+
+`VideoView` no añade otro protocolo de gráficos: reutiliza `<image>` y reemite
+`OSC 9937` con el mismo `id` por cada frame. `scripts/markterm-video.py` acepta
+un vídeo y usa ffmpeg para producir frames RGB; `--demo` genera una animación
+sintética sin dependencias. `Ctrl-C` detiene la reproducción y deja el último
+frame visible. No implementa los protocolos Kitty graphics ni Sixel: son
+mecanismos del terminal anfitrión y requieren decodificación/composición propias.
+
 Las acciones de un botón pueden encadenarse con `+` (un `+` literal se escribe
 `\+`) y crear otros elementos: `progress|<id>|<delta>`, `input|<id>|<prompt>`,
 `dialog|<id>|<prompt>`, `details|<id>|<summary>|<body>`, `link|<url>|<label>`,
 `progress|0|<delta>` (id 0 = última barra creada; permite varios toolbars),
 `mark|<texto>`, `hr`, `close|<id>`, `check|<id>`, `slider|<id>|<delta>`,
-`tab|<id>|<indice>`, `row|<id>|<indice>`, `select|<id>` y
-`toast|<texto>|<ticks>`. markterm las ejecuta internamente, sin scripts
-escuchando.
+`tab|<id>|<indice>`, `row|<id>|<indice>`, `select|<id>`,
+`imageload|<id>|<ruta>` y `toast|<texto>|<ticks>`. markterm las ejecuta
+internamente, sin scripts escuchando.
 
 Muestras combinadas (ejecutarlas **dentro** de markterm):
 
@@ -183,6 +205,8 @@ $ python3 scripts/markterm-demo-settings.py          # checkboxes encadenados + 
 $ python3 scripts/markterm-demo-unfold.py            # botón crea details; el contenido baja/sube
 $ python3 scripts/markterm-demo-app.py               # markterm Studio: app de dos columnas
 $ python3 scripts/markterm-demo-style.py             # Style Lab: paleta y estilos en vivo
+$ python3 scripts/markterm-demo-image.py             # ImageView: Aurora/Oceano con botones
+$ python3 scripts/markterm-video.py --demo 99 --cols 48 --rows 9 # VideoView sintético
 ```
 
 **markterm Studio** (`markterm-demo-app.py`) es una app de dos columnas hecha

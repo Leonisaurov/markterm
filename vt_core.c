@@ -275,6 +275,10 @@ void vt_deinit(Vt* vt) {
         if (vt->spawn_fds[i] >= 0) { close(vt->spawn_fds[i]); vt->spawn_fds[i] = -1; }
     }
     vt->spawn_count = 0;
+    for (int i = 0; i < VT_MAX_MARKS; i++) {
+        free(vt->marks[i].image_pixels);
+        vt->marks[i].image_pixels = NULL;
+    }
     free(vt->render_buf);
     vt->render_buf = NULL;
     vt->render_len = 0;

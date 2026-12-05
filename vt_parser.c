@@ -560,6 +560,24 @@ void finish_osc(Vt* vt) {
             mark_dirty_for_line(vt, m->line_id);
             vt->dirty = true;
         }
+    } else if (strncmp(vt->osc, "9937;", 5) == 0) {
+        // image: id;label;path — PPM P6 local, dibujado con medios bloques.
+        char* f[4];
+        int n = osc_fields(vt->osc + 5, f, 4);
+        int id = n > 1 ? atoi(f[0]) : 0;
+        VtMark* m = find_element(vt, id);
+        if (m == NULL || m->kind != EL_IMAGE)
+            m = alloc_element(vt, EL_IMAGE, id);
+        if (m != NULL && n > 2) {
+            set_element_text(m, f[1]);
+            if (image_load(vt, m, f[2])) {
+                mark_dirty_for_line(vt, m->line_id);
+                vt->dirty = true;
+            } else if (m->image_pixels == NULL) {
+                // No dejar un elemento fantasma si la carga inicial falla.
+                m->active = false;
+            }
+        }
     } else if (strncmp(vt->osc, "9930;", 5) == 0) {
         int t = atoi(vt->osc + 5);
         if (t < 0) t = 0;
