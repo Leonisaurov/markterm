@@ -1796,6 +1796,64 @@ class MarkTermTest(unittest.TestCase):
                 proc.kill(); proc.wait()
             os.close(master)
 
+    def test_link_label_never_reaches_the_prompt(self):
+        # La etiqueta de OSC 9905 la pinta markterm en la fila del elemento;
+        # el OSC8 que se manda al host no debe incluirla, o el host la
+        # escribe en la posición del cursor y corrompe el prompt.
+        master, proc = self.spawn([], events=False)
+        out = bytearray()
+        try:
+            self.drain(master, 0.8)
+            os.write(master, b"python3 scripts/markterm-link.py https://x ETIQUETA\n")
+            rows = self.expect_text(master, out, "Enlace listo: ETIQUETA",
+                                    timeout=20)
+            cursor = last_cursor(bytes(out))
+            self.assertIsNotNone(cursor)
+            # El prompt es la última fila con contenido y también la fila
+            # del cursor: ahí es donde antes aparecía la etiqueta filtrada.
+            last = max(i for i, row in enumerate(rows) if row.strip())
+            self.assertEqual(cursor[0] - 1, last)
+            self.assertNotIn("ETIQUETA", rows[last])
+            self.assertNotIn("ETIQUETA", rows[cursor[0] - 1])
+            # Solo la orden tecleada, el elemento y el aviso la mencionan; si
+            # el host la hubiera pintado habría una fila más (el prompt).
+            self.assertEqual(sum("ETIQUETA" in row for row in rows), 3,
+                             "\n".join(rows))
+        finally:
+            if proc.poll() is None:
+                proc.kill(); proc.wait()
+            os.close(master)
+
+    def test_frame_survives_unread_host_buffer(self):
+        # El pty del host puede llenarse antes de que el test lo drene. Un
+        # frame a medias debe esperar y llegar entero en vez de perderse y
+        # dejar celdas sin pintar (el shadow ya las da por pintadas).
+        # Un frame con SGR por celda supera el buffer del pty (12 KiB), así
+        # que la escritura se corta si nadie drena.
+        script = (
+            "import time\n"
+            "for r in range(20):\n"
+            " print(''.join('\\x1b[38;2;%d;%d;%dm%s' % (r*10, i*5, 255-r*10,\n"
+            " chr(65+((r+i)%26))) for i in range(40)) + '\\x1b[0m')\n"
+            "print('MARCA_FINAL')\n"
+            "time.sleep(4)\n"
+        )
+        master, proc = self.spawn([], events=False)
+        try:
+            import shlex
+            os.write(master, b"python3 -c " + shlex.quote(script).encode() + b"\n")
+            time.sleep(1.5)  # a propósito sin drenar: llenar el buffer
+            out = bytearray(self.drain(master, 3.0))
+            rows = self.expect_text(master, out, "MARCA_FINAL", timeout=10)
+            # Todo el frame llegó: las 20 filas de color y la marca final.
+            colored = [row for row in rows if row.strip().isalpha()
+                       and len(row.strip()) == 40]
+            self.assertEqual(len(colored), 20, "\n".join(rows))
+        finally:
+            if proc.poll() is None:
+                proc.kill(); proc.wait()
+            os.close(master)
+
     def test_exit_closes_markterm_with_active_elements(self):
         master, proc = self.spawn([], events=False)
         try:
