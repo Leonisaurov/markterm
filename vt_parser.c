@@ -1014,6 +1014,7 @@ void vt_feed(Vt* vt, const char* data, size_t len) {
 
 void vt_tick(Vt* vt) {
     if (vt->ticks < INT_MAX) vt->ticks++;
+    video_tick(vt);
     if (vt->toast_id > 0) {
         VtMark* toast = find_element(vt, vt->toast_id);
         if (toast != NULL && toast->active && vt->ticks >= toast->expiry) {

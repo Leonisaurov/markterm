@@ -196,12 +196,23 @@ no aporta ventaja en kitty.
 
 ### VideoView
 
-`VideoView` no añade otro protocolo de gráficos: reutiliza `<image>` y reemite
-`OSC 9937` con el mismo `id` por cada frame. `scripts/markterm-video.py` acepta
-un vídeo y usa ffmpeg para producir frames RGB; `--demo` genera una animación
-sintética sin dependencias. `Ctrl-C` detiene la reproducción y deja el último
-frame visible. Con gráficos nativos cada frame se retransmite y recoloca una
-sola vez; el resto del tiempo no se reenvía nada.
+`VideoView` no añade otro protocolo de gráficos: reutiliza `<image>` y cambia
+su frame. El reproductor vive en el motor. Un clip se registra como una
+secuencia de frames PPM (`<dir>/<prefijo>-0000.ppm`, `-0001.ppm`, …) y
+`vt_tick` avanza la posición a la velocidad del clip, recarga la imagen del
+stage y actualiza la barra de progreso y la línea de tiempo que se le
+indiquen. El reloj del bucle principal manda: si el render tarda, se saltan
+ticks en vez de reproducir a cámara lenta.
+
+Como el estado está en markterm, los botones funcionan sin ningún proceso
+escuchando: pausa, seek, cambio de clip y `graphtoggle` (kitty/unicode) son
+acciones normales. El script solo genera los frames, registra los clips y
+puede terminar; la reproducción continúa. `scripts/markterm-demo-video.py`
+genera tres clips de 4 s (aurora, océano y desierto) y monta la interfaz;
+`scripts/markterm-video.py` reproduce un archivo real con ffmpeg o una
+animación sintética (`--demo`) reemitiendo `OSC 9937`. Con gráficos nativos
+cada frame se retransmite y recoloca una sola vez; el resto del tiempo no se
+reenvía nada.
 
 Las acciones de un botón pueden encadenarse con `+` (un `+` literal se escribe
 `\+`) y crear otros elementos: `progress|<id>|<delta>`, `input|<id>|<prompt>`,
@@ -209,9 +220,11 @@ Las acciones de un botón pueden encadenarse con `+` (un `+` literal se escribe
 `progress|0|<delta>` (id 0 = última barra creada; permite varios toolbars),
 `mark|<texto>`, `hr`, `close|<id>`, `check|<id>`, `slider|<id>|<delta>`,
 `tab|<id>|<indice>`, `row|<id>|<indice>`, `select|<id>`,
-`imageload|<id>|<ruta>`, `videopath|<indice>|<ruta>`, `video|<indice>`,
-`videopause`, `videanext` y `videaprev`, y `toast|<texto>|<ticks>`. markterm
-las ejecuta internamente, sin scripts escuchando.
+`imageload|<id>|<ruta>`, `videoset|<idx>|<dir>|<prefijo>|<frames>|<fps>`,
+`videostage|<id-image>|<id-barra>|<id-estado>`, `video|<idx>`,
+`videopause`, `videonext`, `videoprev`, `videoseek|<frames>` y
+`toast|<texto>|<ticks>`. markterm las ejecuta internamente, sin scripts
+escuchando.
 
 Muestras combinadas (ejecutarlas **dentro** de markterm):
 
@@ -227,7 +240,7 @@ $ python3 scripts/markterm-demo-unfold.py            # botón crea details; el c
 $ python3 scripts/markterm-demo-app.py               # markterm Studio: app de dos columnas
 $ python3 scripts/markterm-demo-style.py             # Style Lab: paleta y estilos en vivo
 $ python3 scripts/markterm-demo-image.py             # ImageView: Aurora/Oceano con botones
-$ python3 scripts/markterm-demo-video.py            # VideoView: V1/V2/V3, Pausa, Retro, Adelante, Modo
+$ python3 scripts/markterm-demo-video.py            # VideoView: tres clips, pausa, seek y cambio de clip
 $ python3 scripts/markterm-video.py --demo 99 --cols 48 --rows 9 # VideoView sintético
 ```
 

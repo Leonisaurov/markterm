@@ -61,6 +61,8 @@ void announce_link(Vt* vt, const char* url, const char* label);
 VtMark* place_inline_element(Vt* vt, int kind, int id);
 void run_single_action(Vt* vt, VtMark* action_mark, char* action);
 void run_action(Vt* vt, VtMark* m, const char* action);
+void video_tick(Vt* vt);
+void video_refresh(Vt* vt);
 
 void blank_cell(Vt* vt, VtCell* cell);
 void reset_attributes(Vt* vt);

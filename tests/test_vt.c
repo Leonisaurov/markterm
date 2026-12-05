@@ -1419,28 +1419,97 @@ static void test_graphtoggle_action(void) {
     puts("graphtoggle action OK");
 }
 
-static void test_video_controls(void) {
+static void write_video_ppm(const char* path, int red) {
+    FILE* f = fopen(path, "wb");
+    assert(f != NULL);
+    assert(fputs("P6\n2 2\n255\n", f) >= 0);
+    unsigned char pixels[2 * 2 * 3];
+    for (int i = 0; i < 4; i++) {
+        pixels[i * 3] = (unsigned char)red;
+        pixels[i * 3 + 1] = 0;
+        pixels[i * 3 + 2] = 0;
+    }
+    assert(fwrite(pixels, 1, sizeof(pixels), f) == sizeof(pixels));
+    fclose(f);
+}
+
+static void test_video_playback(void) {
+    const char* clips[2] = {"markterm-video-a", "markterm-video-b"};
+    const int frames[2] = {4, 2};
+    char path[128];
+    for (int c = 0; c < 2; c++) {
+        for (int i = 0; i < frames[c]; i++) {
+            snprintf(path, sizeof(path), "/tmp/%s-%04d.ppm", clips[c], i);
+            write_video_ppm(path, 40 + c * 160 + i * 20);
+        }
+    }
+
     Vt* vt = make_vt(8, 40);
-    // Registrar las rutas de los tres videos del demo (cadena).
-    run_action(vt, NULL,
-               "videopath|0|/tmp/v0.ppm+videopath|1|/tmp/v1.ppm"
-               "+videopath|2|/tmp/v2.ppm");
-    assert(vt->video_count == 3);
-    // video|1 fija el índice 1.
+    // Stage de imagen y textos que el reproductor actualiza cada frame.
+    const char* image_seq = "\x1b]9937;90;Video;/tmp/markterm-video-a-0000.ppm\x07";
+    const char* text_seq = "\x1b]9934;91;\x07\x1b]9934;92;\x07";
+    vt_feed(vt, image_seq, strlen(image_seq));
+    vt_feed(vt, text_seq, strlen(text_seq));
+    VtMark* stage = find_element(vt, 90);
+    VtMark* bar = find_element(vt, 91);
+    VtMark* status = find_element(vt, 92);
+    assert(stage != NULL && stage->kind == EL_IMAGE);
+    assert(bar != NULL && status != NULL);
+
+    // Dos clips: el primero a 20 fps para avanzar cada 2 ticks.
+    run_action(vt, NULL, "videoset|0|/tmp|markterm-video-a|4|20");
+    run_action(vt, NULL, "videoset|1|/tmp|markterm-video-b|2|12");
+    assert(vt->video_count == 2);
+    run_action(vt, NULL, "videostage|90|91|92");
+    assert(vt->video_index == 0 && vt->videos[0].pos == 0);
+    assert(stage->image_pixels[0] == 40);
+    assert(strstr(status->text, "MARKTERM-VIDEO-A") != NULL);
+    assert(strstr(bar->text, "\xe2\x96\x91") != NULL);  // ░ al inicio
+
+    // vt_tick avanza el frame y recarga la imagen del stage.
+    vt_tick(vt);
+    assert(vt->videos[0].pos == 0);
+    vt_tick(vt);
+    assert(vt->videos[0].pos == 1);
+    assert(stage->image_pixels[0] == 60);
+
+    // En pausa el tiempo no avanza aunque pasen ticks.
+    run_action(vt, NULL, "videopause");
+    for (int i = 0; i < 20; i++) vt_tick(vt);
+    assert(vt->videos[0].pos == 1);
+    run_action(vt, NULL, "videopause");
+
+    // Seek con vuelta al principio.
+    run_action(vt, NULL, "videoseek|2");
+    assert(vt->videos[0].pos == 3);
+    assert(stage->image_pixels[0] == 100);
+    assert(strstr(bar->text, "\xe2\x96\x88") != NULL);  // █ al final
+    run_action(vt, NULL, "videoseek|5");
+    assert(vt->videos[0].pos == 0);
+
+    // Cambio de clip con los botones de transporte.
+    run_action(vt, NULL, "videonext");
+    assert(vt->video_index == 1 && vt->videos[1].pos == 0);
+    assert(stage->image_pixels[0] == 200);
+    run_action(vt, NULL, "videoprev");
+    assert(vt->video_index == 0);
     run_action(vt, NULL, "video|1");
-    assert(vt->video_index == 1);
-    // Adelante: índice 2; Retro: índice 1.
-    run_action(vt, NULL, "videanext");
-    assert(vt->video_index == 2);
-    run_action(vt, NULL, "videaprev");
-    assert(vt->video_index == 1);
-    // Pausa alterna.
-    run_action(vt, NULL, "videopause");
-    assert(vt->video_paused == true);
-    run_action(vt, NULL, "videopause");
-    assert(vt->video_paused == false);
+    assert(vt->video_index == 1 && stage->image_pixels[0] == 200);
+
+    char* json = vt_dump_json(vt);
+    assert(strstr(json, "\"count\":2") != NULL);
+    assert(strstr(json, "\"index\":1") != NULL);
+    assert(strstr(json, "\"frames\":2") != NULL);
+    free(json);
+
     vt_deinit(vt);
-    puts("video controls OK");
+    for (int c = 0; c < 2; c++) {
+        for (int i = 0; i < frames[c]; i++) {
+            snprintf(path, sizeof(path), "/tmp/%s-%04d.ppm", clips[c], i);
+            remove(path);
+        }
+    }
+    puts("video playback OK");
 }
 
 static void test_horizontal_offset(void) {
@@ -1533,7 +1602,7 @@ int main(void) {
     test_image_element();
     test_kitty_graphics();
     test_graphtoggle_action();
-    test_video_controls();
+    test_video_playback();
     test_horizontal_offset();
     puts("markterm vt OK");
     return 0;

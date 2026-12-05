@@ -830,6 +830,21 @@ char* vt_dump_json(Vt* vt) {
                      vt->view, vt->active_group, vt->theme, vt->modal_active ? "true" : "false", vt->edit_id);
     if (n > 0) append(&buf, &len, &cap, tmp, (size_t)n);
 
+    int vpos = 0, vframes = 0;
+    if (vt->video_count > 0 &&
+        vt->video_index >= 0 && vt->video_index < vt->video_count) {
+        vpos = vt->videos[vt->video_index].pos;
+        vframes = vt->videos[vt->video_index].frames;
+    }
+    n = snprintf(tmp, sizeof(tmp),
+                 "\"video\":{\"count\":%d,\"index\":%d,\"paused\":%s,"
+                 "\"pos\":%d,\"frames\":%d,\"stage\":%d,\"bar\":%d,"
+                 "\"status\":%d},",
+                 vt->video_count, vt->video_index,
+                 vt->video_paused ? "true" : "false", vpos, vframes,
+                 vt->video_stage, vt->video_bar, vt->video_status);
+    if (n > 0) append(&buf, &len, &cap, tmp, (size_t)n);
+
     append(&buf, &len, &cap, "\"elements\":[", 12);
     bool first = true;
     for (int i = 0; i < VT_MAX_MARKS; i++) {

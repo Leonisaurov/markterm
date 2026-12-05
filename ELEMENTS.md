@@ -39,7 +39,7 @@ Estado: **todos implementados** (ronda `ebfdeb0` + commit de elementos). `✓` =
 | desplazamiento | `OSC 9935;<columna> BEL` | columna donde se dibujan los elementos registrados a continuación | salida pura; permite layouts de varias columnas | implementado |
 | navegación | **↑/↓** dentro de un `<select>` | mueve la opción resaltada | Enter confirma, Esc cancela | implementado |
 | foco teclado | **F6**, flechas/Tab, **Enter** | recorre los elementos visibles en orden visual | Enter activa; otra tecla vuelve a la shell | implementado |
-| VideoView | `scripts/markterm-video.py` | reemite `9937` con el mismo `id` por frame; usa ffmpeg para archivos o `--demo` sintético | Ctrl-C detiene y deja el último frame | implementado |
+| VideoView | acción `videoset\|<idx>\|<dir>\|<prefijo>\|<frames>\|<fps>` + `videostage\|<image>\|<barra>\|<estado>`; `scripts/markterm-video.py` reemite `9937` por frame | clip como secuencia de frames PPM; `vt_tick` avanza y recarga el `<image>` del stage, actualiza barra y tiempo | `videopause`, `videonext`, `videoprev`, `videoseek\|<frames>`, `graphtoggle`; `scripts/markterm-demo-video.py` genera tres clips y los reproduce | implementado |
 
 ## Colores y estilo de cada elemento
 

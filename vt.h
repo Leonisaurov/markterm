@@ -13,7 +13,8 @@
 #define VT_MAX_MARKS 64
 #define VT_MAX_SPAWN_FDS 8
 #define VT_PATH_MAX 512
-#define VT_VIDEO_STAGE_ID 90
+#define VT_MAX_VIDEOS 4
+#define VT_VIDEO_PREFIX_MAX 32
 #define VT_IMAGE_MAX_BYTES (VT_MAX_COLS * VT_MAX_ROWS * 2 * 3)
 
 #define VT_ATTR_BOLD    (1u << 0)
@@ -58,6 +59,15 @@ typedef struct {
     int row, col, cols, rows;   /* última colocación conocida */
     bool placed;
 } VtImageSlot;
+
+/* Un clip de VideoView: frames PPM en disco, avanzados por vt_tick. */
+typedef struct {
+    char dir[VT_PATH_MAX];
+    char prefix[VT_VIDEO_PREFIX_MAX];
+    int frames;
+    int fps;
+    int pos;
+} VtVideo;
 
 typedef struct {
     uint32_t cp;
@@ -211,11 +221,15 @@ typedef struct Vt {
     // Hook para cambiar el modo gráfico desde una acción (main.c).
     void (*graphics_mode_set)(struct Vt* vt, int mode);
 
-    /* Estado de video para demos: rutas por índice, índice activo y pausa. */
+    /* Reproductor de video: clips, clip activo, pausa y elementos ligados. */
+    VtVideo videos[VT_MAX_VIDEOS];
     int video_count;
     int video_index;
     bool video_paused;
-    char video_paths[VT_MAX_MARKS][VT_PATH_MAX];
+    int video_accum;    /* ticks acumulados a 40 por segundo */
+    int video_stage;    /* id del <image> que muestra el frame (0 = ninguno) */
+    int video_bar;      /* id del <text> con la barra de progreso */
+    int video_status;   /* id del <text> con el tiempo y el fps */
 
     /* Differential renderer state */
     VtCell shadow[VT_MAX_ROWS][VT_MAX_COLS];

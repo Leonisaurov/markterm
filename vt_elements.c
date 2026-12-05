@@ -1,5 +1,7 @@
 #include "vt_internal.h"
 
+#include <ctype.h>
+
 /* From vt_core.c */
 void mark_dirty(Vt* vt, int row);
 void mark_dirty_for_line(Vt* vt, int line_id);
@@ -496,6 +498,98 @@ static void badge_upsert(Vt* vt, int id, const char* text, const char* action) {
     vt->dirty = true;
 }
 
+// ---------------------------------------------------------------------------
+// VideoView: un clip es una secuencia de frames PPM en disco. El reproductor
+// vive en el motor, así que vt_tick avanza los frames y las acciones de los
+// botones (pausa, seek, cambio de clip) funcionan sin un hijo escuchando.
+// ---------------------------------------------------------------------------
+
+static void video_frame_path(const VtVideo* clip, int pos, char* out, size_t cap) {
+    (void)snprintf(out, cap, "%s/%s-%04d.ppm", clip->dir, clip->prefix, pos);
+}
+
+static void video_set_text(Vt* vt, int id, const char* text) {
+    if (id == 0) return;
+    VtMark* m = find_element(vt, id);
+    if (m == NULL || m->kind != EL_TEXT) return;
+    set_element_text(m, text);
+    mark_dirty_for_line(vt, m->line_id);
+    vt->dirty = true;
+}
+
+static void video_time(char* out, size_t cap, int pos, int fps) {
+    int tenths = fps > 0 ? pos * 10 / fps : 0;
+    (void)snprintf(out, cap, "%02d:%02d.%01d", tenths / 600,
+                   (tenths / 10) % 60, tenths % 10);
+}
+
+void video_refresh(Vt* vt) {
+    if (vt->video_count <= 0) return;
+    if (vt->video_index < 0 || vt->video_index >= vt->video_count) return;
+    VtVideo* clip = &vt->videos[vt->video_index];
+
+    int width = 0;
+    if (vt->video_stage != 0) {
+        VtMark* stage = find_element(vt, vt->video_stage);
+        if (stage != NULL && stage->kind == EL_IMAGE) {
+            char path[VT_PATH_MAX + 64];
+            video_frame_path(clip, clip->pos, path, sizeof(path));
+            (void)image_load(vt, stage, path);
+            width = stage->image_w;
+        }
+    }
+
+    if (vt->video_bar != 0) {
+        int cells = width > 0 ? width : 24;
+        if (cells > 96) cells = 96;
+        int last = clip->frames > 1 ? clip->frames - 1 : 1;
+        int filled = clip->pos * cells / last;
+        if (filled < 0) filled = 0;
+        if (filled > cells) filled = cells;
+        char bar[96 * 3 + 1];
+        size_t n = 0;
+        for (int i = 0; i < cells; i++) {
+            const char* glyph = i < filled ? "\xe2\x96\x88"   // █
+                                           : "\xe2\x96\x91";  // ░
+            memcpy(bar + n, glyph, 3);
+            n += 3;
+        }
+        bar[n] = '\0';
+        video_set_text(vt, vt->video_bar, bar);
+    }
+
+    if (vt->video_status != 0) {
+        char now[24], total[24];
+        video_time(now, sizeof(now), clip->pos, clip->fps);
+        video_time(total, sizeof(total), clip->frames, clip->fps);
+        char name[VT_VIDEO_PREFIX_MAX];
+        size_t k = 0;
+        for (; clip->prefix[k] != '\0' && k + 1 < sizeof(name); k++)
+            name[k] = (char)toupper((unsigned char)clip->prefix[k]);
+        name[k] = '\0';
+        char status[VT_MARK_TEXT];
+        (void)snprintf(status, sizeof(status), "%s  %s / %s  %d fps  %s",
+                       name, now, total, clip->fps,
+                       vt->graphics_mode == VT_GRAPHICS_KITTY ? "kitty"
+                                                              : "unicode");
+        video_set_text(vt, vt->video_status, status);
+    }
+}
+
+void video_tick(Vt* vt) {
+    if (vt->video_count <= 0 || vt->video_paused) return;
+    if (vt->video_index < 0 || vt->video_index >= vt->video_count) return;
+    VtVideo* clip = &vt->videos[vt->video_index];
+    if (clip->frames <= 1 || clip->fps <= 0) return;
+    // 40 ticks por segundo: acumular fps evita que el clip corra a otra
+    // velocidad cuando el bucle principal despierta a intervalos distintos.
+    vt->video_accum += clip->fps;
+    if (vt->video_accum < 40) return;
+    vt->video_accum -= 40;
+    clip->pos = (clip->pos + 1) % clip->frames;
+    video_refresh(vt);
+}
+
 void run_single_action(Vt* vt, VtMark* action_mark, char* action) {
     // Compatibilidad con la sintaxis original progress:id:delta.
     if (strncmp(action, "progress:", 9) == 0) {
@@ -513,8 +607,8 @@ void run_single_action(Vt* vt, VtMark* action_mark, char* action) {
         return;
     }
 
-    char* f[5];
-    int n = split_fields(action, '|', f, 5);
+    char* f[7];
+    int n = split_fields(action, '|', f, 7);
     if (strcmp(f[0], "theme") == 0 && n > 1) {
         int t = strcmp(f[1], "sel") == 0 ? vt->modal_sel : atoi(f[1]);
         if (t < 0) t = 0;
@@ -829,31 +923,58 @@ void run_single_action(Vt* vt, VtMark* action_mark, char* action) {
                 vt->graphics_mode == VT_GRAPHICS_KITTY ? VT_GRAPHICS_OFF
                                                         : VT_GRAPHICS_KITTY);
         }
-    } else if (strcmp(f[0], "videopath") == 0 && n > 2) {
-        // videopath|<indice>|<ruta>: registra la ruta del frame 0 de un video.
+        video_refresh(vt);
+    } else if (strcmp(f[0], "videoset") == 0 && n > 5) {
+        // videoset|<indice>|<dir>|<prefijo>|<frames>|<fps>
         int vi = atoi(f[1]);
-        if (vi >= 0 && vi < VT_MAX_MARKS && strlen(f[2]) < VT_PATH_MAX) {
-            snprintf(vt->video_paths[vi], VT_PATH_MAX, "%s", f[2]);
+        if (vi >= 0 && vi < VT_MAX_VIDEOS && f[2][0] != '\0') {
+            VtVideo* clip = &vt->videos[vi];
+            memset(clip, 0, sizeof(*clip));
+            (void)snprintf(clip->dir, sizeof(clip->dir), "%s", f[2]);
+            (void)snprintf(clip->prefix, sizeof(clip->prefix), "%s", f[3]);
+            clip->frames = atoi(f[4]);
+            clip->fps = atoi(f[5]);
+            if (clip->frames < 1) clip->frames = 1;
+            if (clip->fps < 1) clip->fps = 1;
+            if (clip->fps > 60) clip->fps = 60;
             if (vi + 1 > vt->video_count) vt->video_count = vi + 1;
         }
-    } else if (strcmp(f[0], "video") == 0 && n > 1) {
-        // video|<indice>: fija el video activo.
+    } else if (strcmp(f[0], "videostage") == 0 && n > 3) {
+        // videostage|<id del image>|<id de la barra>|<id del estado>
+        vt->video_stage = atoi(f[1]);
+        vt->video_bar = atoi(f[2]);
+        vt->video_status = atoi(f[3]);
+        video_refresh(vt);
+    } else if ((strcmp(f[0], "video") == 0 || strcmp(f[0], "videoshow") == 0) && n > 1) {
+        // video|<indice>: fija el clip activo y muestra su primer frame.
         int vi = atoi(f[1]);
-        if (vi >= 0 && vi < vt->video_count) vt->video_index = vi;
-    } else if (strcmp(f[0], "videopause") == 0 && n == 1) {
-        // Alterna la pausa del video activo.
+        if (vi >= 0 && vi < vt->video_count) {
+            vt->video_index = vi;
+            vt->video_accum = 0;
+            video_refresh(vt);
+        }
+    } else if (strcmp(f[0], "videopause") == 0) {
+        // Alterna la pausa del clip activo.
         vt->video_paused = !vt->video_paused;
-    } else if ((strcmp(f[0], "videanext") == 0 || strcmp(f[0], "videaprev") == 0) && n == 1) {
-        // Retroceder/Adelantar: cambian el video activo y recargan el stage.
+    } else if ((strcmp(f[0], "videonext") == 0 || strcmp(f[0], "videoprev") == 0) && n == 1) {
+        // Retroceder/Adelantar: cambian de clip y recargan el stage.
         if (vt->video_count > 0) {
-            if (strcmp(f[0], "videanext") == 0)
+            if (strcmp(f[0], "videonext") == 0)
                 vt->video_index = (vt->video_index + 1) % vt->video_count;
             else
                 vt->video_index = (vt->video_index + vt->video_count - 1) % vt->video_count;
-            VtMark* stage = find_element(vt, VT_VIDEO_STAGE_ID);
-            if (stage != NULL && stage->kind == EL_IMAGE) {
-                (void)image_load(vt, stage, vt->video_paths[vt->video_index]);
-            }
+            vt->video_accum = 0;
+            video_refresh(vt);
+        }
+    } else if (strcmp(f[0], "videoseek") == 0 && n > 1) {
+        // videoseek|<frames>: salta dentro del clip activo (con vuelta).
+        if (vt->video_count > 0) {
+            VtVideo* clip = &vt->videos[vt->video_index];
+            int pos = (clip->pos + atoi(f[1])) % clip->frames;
+            if (pos < 0) pos += clip->frames;
+            clip->pos = pos;
+            vt->video_accum = 0;
+            video_refresh(vt);
         }
     }
 }

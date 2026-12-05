@@ -1220,7 +1220,7 @@ class MarkTermTest(unittest.TestCase):
             except OSError:
                 pass
 
-    def test_video_demo_buttons_change_stage(self):
+    def test_video_demo_playback_controls(self):
         import signal
         import tempfile
         if not hasattr(signal, "SIGUSR1"):
@@ -1237,54 +1237,76 @@ class MarkTermTest(unittest.TestCase):
             os.write(master, b"python3 scripts/markterm-demo-video.py\n")
 
             def snapshot():
-                out.extend(self.drain(master, 0.2))
+                # El video escribe frames continuamente: hay que seguir
+                # drenando mientras se espera el volcado, o markterm se queda
+                # bloqueado escribiendo en el PTY y no atiende SIGUSR1.
                 try:
                     os.unlink(state_path)
                 except OSError:
                     pass
                 proc.send_signal(signal.SIGUSR1)
-                return self.wait_state(state_path)
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline:
+                    out.extend(self.drain(master, 0.05))
+                    if os.path.exists(state_path) and os.path.getsize(state_path) > 0:
+                        try:
+                            with open(state_path, "r", encoding="utf-8") as f:
+                                return json.load(f)
+                        except (OSError, ValueError):
+                            pass
+                return None
 
-            first = None
-            deadline = time.monotonic() + 20
-            while time.monotonic() < deadline:
-                state = snapshot()
-                if state is None:
-                    continue
-                labels = {e["text"] for e in state["elements"]
-                          if e["kind"] == "button"}
-                if (any(e["kind"] == "image" for e in state["elements"])
-                        and {"V1", "V2", "Pausa", "Retro",
-                             "Adelante"} <= labels):
-                    first = state
-                    break
-            self.assertIsNotNone(first, "la demo no registró video ni botones")
-            image = next(e for e in first["elements"] if e["kind"] == "image")
-            top = first["rows_data"][image["row"]]["cells"][0]
-            before = (top["fg"], top["bg"])
-            button = next(e for e in first["elements"]
-                          if e["kind"] == "button" and e["text"] == "V2")
+            def click(state, label):
+                button = next(e for e in state["elements"]
+                              if e["kind"] == "button" and e["text"] == label)
+                os.write(master, b"\x1b[<0;%d;%dM" %
+                         (button["x"] + 2, button["row"] + 1))
 
-            os.write(master, b"\x1b[<0;%d;%dM" %
-                     (button["x"] + 2, button["row"] + 1))
-            second = None
-            deadline = time.monotonic() + 10
-            while time.monotonic() < deadline:
-                state = snapshot()
-                if state is None:
-                    continue
-                image = next((e for e in state["elements"]
-                              if e["kind"] == "image"), None)
-                if image is None:
-                    continue
-                top = state["rows_data"][image["row"]]["cells"][0]
-                if (top["fg"], top["bg"]) != before:
-                    second = state
-                    break
-            self.assertIsNotNone(second, "la imagen no cambió al pulsar V2")
-            image = next(e for e in second["elements"] if e["kind"] == "image")
-            top = second["rows_data"][image["row"]]["cells"][0]
-            self.assertNotEqual((top["fg"], top["bg"]), before)
+            def wait_for(predicate, what, timeout=10):
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    state = snapshot()
+                    if state is not None and predicate(state):
+                        return state
+                self.fail("timeout esperando %s" % what)
+
+            first = wait_for(
+                lambda s: s["video"]["count"] == 3
+                and any(e["kind"] == "image" for e in s["elements"])
+                and {"1 AURORA", "2 OCEAN", "Pausa", "<<", ">>"}
+                <= {e["text"] for e in s["elements"] if e["kind"] == "button"},
+                "el VideoView con sus controles", timeout=20)
+
+            # El clip avanza solo: el motor empuja frames desde vt_tick.
+            before = first["video"]["pos"]
+            time.sleep(0.5)
+            state = snapshot()
+            self.assertIsNotNone(state)
+            self.assertNotEqual(state["video"]["pos"], before,
+                                "el video no avanzó solo")
+
+            # Cambio de clip con los botones.
+            click(first, "2 OCEAN")
+            state = wait_for(lambda s: s["video"]["index"] == 1,
+                             "el clip OCEAN")
+
+            # Pausa congela la posición.
+            click(state, "Pausa")
+            state = wait_for(lambda s: s["video"]["paused"], "la pausa")
+            frozen = state["video"]["pos"]
+            time.sleep(0.5)
+            state = snapshot()
+            self.assertEqual(state["video"]["pos"], frozen)
+
+            # Seek y salto entre clips con la barra de transporte.
+            click(state, "+5s")
+            state = wait_for(lambda s: s["video"]["pos"] != frozen,
+                             "el seek")
+            click(state, ">>")
+            state = wait_for(lambda s: s["video"]["index"] == 2,
+                             "el clip DUNE")
+            click(state, "<<")
+            wait_for(lambda s: s["video"]["index"] == 1, "volver a OCEAN")
         finally:
             if proc.poll() is None:
                 proc.kill()

@@ -13,6 +13,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #define MARKTERM_VERSION "1.0.0"
@@ -389,6 +390,12 @@ static void set_graphics_mode(Vt* v, int mode) {
     }
 }
 
+static long long monotonic_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
 static void draw(Vt* v) {
     const char* frame = vt_render(v);
     if (frame != NULL) {
@@ -563,6 +570,9 @@ int main(int argc, char** argv) {
     Input input = {0};
     bool child_gone = false;
     int status = 0;
+    // 40 ticks por segundo: el reloj manda, para que una animación o un
+    // VideoView corran a su velocidad real aunque el render tarde más.
+    long long next_tick = monotonic_ms() + 25;
 
     for (;;) {
         if (resized) {
@@ -597,8 +607,14 @@ int main(int argc, char** argv) {
         }
 
         // No animation: sleep until real input arrives instead of waking
-        // 40 times a second. With a running mark, poll at the tick rate.
-        int ret = poll(fds, (nfds_t)nfds, vt_has_active_marks(&vt) ? 25 : 1000);
+        // 40 times a second. With active marks, wake exactly at the next tick.
+        int wait_ms = 1000;
+        if (vt_has_active_marks(&vt)) {
+            long long until = next_tick - monotonic_ms();
+            wait_ms = until < 0 ? 0 : (int)until;
+            if (wait_ms > 25) wait_ms = 25;
+        }
+        int ret = poll(fds, (nfds_t)nfds, wait_ms);
         if (ret == -1 && errno != EINTR) break;
 
         /* Spawned actions (curl helpers, etc.) pipe OSC back to markterm. */
@@ -655,8 +671,21 @@ int main(int argc, char** argv) {
             if (dump_state) write_state(dump_path, &vt);
         }
 
-        // One render per iteration; vt_render emits only changed cells.
-        vt_tick(&vt);
+        // Emite solo las celdas que cambiaron, una vez por tanda de ticks.
+        long long now = monotonic_ms();
+        int pending = 0;
+        if (now >= next_tick) {
+            pending = (int)((now - next_tick) / 25) + 1;
+            next_tick += (long long)pending * 25;
+            if (pending > 8) {
+                // Tras una pausa larga no conviene una ráfaga de ticks.
+                pending = 8;
+                next_tick = now + 25;
+            }
+            for (int i = 0; i < pending; i++) vt_tick(&vt);
+        }
+        // La entrada (teclado, resize) también marca filas sucias: pintar
+        // sin esperar al siguiente tick mantiene la respuesta inmediata.
         if (vt.dirty) draw(&vt);
 
         if (pty.child > 0) {
