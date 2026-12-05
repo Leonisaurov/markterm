@@ -2,7 +2,9 @@
 
 A terminal that stays faithful to VT/xterm behaviour but understands a
 **private OSC family** for registering inline elements: `<mark>`, links,
-progress bars, buttons, forms, tables, Unicode `<sparkline>`, truecolor `<image>` and an `<image>`-based VideoView, among others.
+progress bars, buttons, forms, tables, Unicode `<sparkline>`, truecolor `<image>`
+(with native kitty graphics when the host supports it) and an `<image>`-based
+VideoView, among others.
 Elements are anchored to stable lines, survive scrollback, and never modify the
 underlying VT model. Scrollback (`Shift+PgUp`/`PgDn`) and normal terminal
 semantics are preserved; everything else is standard.
@@ -174,14 +176,32 @@ recarga la imagen en su línea. La acción interna `imageload|<id>|<ruta>` hace
 lo mismo desde un botón, lo que permite selectores como la demo (Aurora/Oceano)
 sin que el hijo tenga que volver a escribir.
 
+### Gráficos nativos (kitty)
+
+Cuando el terminal anfitrión habla el [protocolo de imágenes de kitty](https://sw.kovidgoyal.net/kitty/graphics-protocol/),
+markterm transmite cada imagen una sola vez en RGB crudo (`a=t,f=24`, base64
+troceado) y la coloca sobre la rejilla con `a=p`: escala real, sin limitarse a
+los medios bloques. Al recargar con el mismo `id` se reenvía la imagen y al
+salir o eliminarla se borra del host. Los medios bloques siguen dibujándose
+debajo como respaldo (y son lo que refleja `--dump-state`), así que nada cambia
+en terminales sin soporte.
+
+La detección es automática con `TERM=*kitty`, `KITTY_WINDOW_ID` o
+`TERM_PROGRAM=ghostty`; dentro de `tmux`/`screen` queda apagada porque las APC
+necesitan passthrough explícito. Se puede forzar con
+`MARKTERM_GRAPHICS=kitty` (por ejemplo en WezTerm, que soporta el protocolo pero
+perfora la imagen al reescribir celdas) o desactivar con
+`MARKTERM_GRAPHICS=off`. No se implementa sixel: exigiría cuantizar a paleta y
+no aporta ventaja en kitty.
+
 ### VideoView
 
 `VideoView` no añade otro protocolo de gráficos: reutiliza `<image>` y reemite
 `OSC 9937` con el mismo `id` por cada frame. `scripts/markterm-video.py` acepta
 un vídeo y usa ffmpeg para producir frames RGB; `--demo` genera una animación
 sintética sin dependencias. `Ctrl-C` detiene la reproducción y deja el último
-frame visible. No implementa los protocolos Kitty graphics ni Sixel: son
-mecanismos del terminal anfitrión y requieren decodificación/composición propias.
+frame visible. Con gráficos nativos cada frame se retransmite y recoloca una
+sola vez; el resto del tiempo no se reenvía nada.
 
 Las acciones de un botón pueden encadenarse con `+` (un `+` literal se escribe
 `\+`) y crear otros elementos: `progress|<id>|<delta>`, `input|<id>|<prompt>`,

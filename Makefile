@@ -9,7 +9,7 @@ TI_LIB := $(TI_DIR)/libterminal_interceptor.a
 $(TI_LIB):
 	$(MAKE) -C $(TI_DIR) build-lib
 
-OBJS = main.o vt_core.o vt_parser.o vt_elements.o vt_render.o
+OBJS = main.o vt_core.o vt_parser.o vt_elements.o vt_render.o vt_graphics.o
 DEPS = vt.h vt_internal.h $(TI_DIR)/pty.h
 
 # A header change must rebuild every translation unit that sees the struct
@@ -24,18 +24,18 @@ markterm: $(OBJS) $(TI_LIB)
 	$(CC) $(CFLAGS) -I$(TI_DIR) -c $< -o $@
 
 tests/test_vt: tests/test_vt.c $(OBJS) vt.h
-	$(CC) $(CFLAGS) -I. tests/test_vt.c vt_core.o vt_parser.o vt_elements.o vt_render.o -o $@
+	$(CC) $(CFLAGS) -I. tests/test_vt.c vt_core.o vt_parser.o vt_elements.o vt_render.o vt_graphics.o -o $@
 
 test: tests/test_vt markterm
 	./tests/test_vt
 	python3 -m unittest discover -s tests -p 'e2e.py' -v
 
-tests/bench_vt: tests/bench_vt.c vt_core.o vt_parser.o vt_elements.o vt_render.o vt.h
-	$(CC) $(CFLAGS) -O2 -I. tests/bench_vt.c vt_core.o vt_parser.o vt_elements.o vt_render.o -o $@
+tests/bench_vt: tests/bench_vt.c vt_core.o vt_parser.o vt_elements.o vt_render.o vt_graphics.o vt.h
+	$(CC) $(CFLAGS) -O2 -I. tests/bench_vt.c vt_core.o vt_parser.o vt_elements.o vt_render.o vt_graphics.o -o $@
 
 # Instrument the VT unit suite without changing the normal object files.
-tests/test_vt_sanitize: tests/test_vt.c vt_core.c vt_parser.c vt_elements.c vt_render.c vt_internal.h vt.h
-	$(CC) $(CFLAGS) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -I. tests/test_vt.c vt_core.c vt_parser.c vt_elements.c vt_render.c -o $@
+tests/test_vt_sanitize: tests/test_vt.c vt_core.c vt_parser.c vt_elements.c vt_render.c vt_graphics.c vt_internal.h vt.h
+	$(CC) $(CFLAGS) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -I. tests/test_vt.c vt_core.c vt_parser.c vt_elements.c vt_render.c vt_graphics.c -o $@
 
 sanitize: tests/test_vt_sanitize
 	ASAN_OPTIONS=detect_leaks=1 ./tests/test_vt_sanitize
@@ -56,6 +56,7 @@ lint:
 	$(CC) $(CFLAGS) $(STRICT_CFLAGS) -Werror -I$(TI_DIR) -c vt_parser.c -o /tmp/markterm_vt_parser_lint.o
 	$(CC) $(CFLAGS) $(STRICT_CFLAGS) -Werror -I$(TI_DIR) -c vt_elements.c -o /tmp/markterm_vt_elements_lint.o
 	$(CC) $(CFLAGS) $(STRICT_CFLAGS) -Werror -I$(TI_DIR) -c vt_render.c -o /tmp/markterm_vt_render_lint.o
+	$(CC) $(CFLAGS) $(STRICT_CFLAGS) -Werror -I$(TI_DIR) -c vt_graphics.c -o /tmp/markterm_vt_graphics_lint.o
 	rm -f /tmp/markterm_*_lint.o
 
 fuzz: vt_core.o vt_parser.o vt_elements.o vt_render.o

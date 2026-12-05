@@ -372,6 +372,11 @@ static void restore_host_terminal(bool have_term, int flags,
     (void)ti_tty_restore(STDIN_FILENO, saved);
 }
 
+static void graphics_host_write(const char* data, size_t len, void* ctx) {
+    (void)ctx;
+    (void)write_host(data, len);
+}
+
 static void draw(Vt* v) {
     const char* frame = vt_render(v);
     if (frame != NULL) {
@@ -384,6 +389,9 @@ static void draw(Vt* v) {
             v->dirty = true;
         }
     }
+    // La imagen nativa va aparte del texto: se transmite/coloca solo cuando
+    // cambia la imagen o su posición.
+    vt_graphics_emit(v, graphics_host_write, NULL);
 }
 
 static void write_state(const char* path, Vt* v) {
@@ -423,6 +431,7 @@ int main(int argc, char** argv) {
             printf("Uso: markterm [--demo] [--dump-state PATH] [COMANDO [ARG...]]\n"
                    "Puente PTY que añade elementos interactivos sobre escape codes.\n"
                    "Opciones: -V/--version, -h/--help, --demo, --dump-state PATH\n"
+                   "MARKTERM_GRAPHICS=kitty|off fuerza/desactiva imágenes nativas.\n"
                    "F6: foco de teclado (flechas/Tab, Enter activa).\n"
                    "SIGUSR1 vuelca el estado a PATH sin salir.\n");
             return 0;
@@ -452,6 +461,7 @@ int main(int argc, char** argv) {
     }
 
     vt_init(&vt, win.ws_row, win.ws_col);
+    vt.graphics_mode = vt_graphics_detect();
     vt.reply = vt_reply;
 
     ti_pty pty;
@@ -654,6 +664,7 @@ int main(int argc, char** argv) {
 
     // Leave the alternate screen and give the host its cursor back exactly
     // where it was, visible, with default attributes.
+    vt_graphics_clear(&vt, graphics_host_write, NULL);
     const char* mouse_off = mouse_capture ? "\x1b[?7h\x1b[?1000l\x1b[?1006l"
                                           : "\x1b[?7h";
     (void)write_host(mouse_off, strlen(mouse_off));

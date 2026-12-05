@@ -31,6 +31,11 @@ def reconstruct(data, rows_count=None, cols_count=None):
             j = text.find("\x07", i + 2)
             i = j + 1 if j >= 0 else len(text)
             continue
+        if text[i] == "\x1b" and i + 1 < len(text) and text[i + 1] == "_":
+            # APC (imágenes de kitty): no pinta celdas.
+            j = text.find("\x1b\\", i + 2)
+            i = j + 2 if j >= 0 else len(text)
+            continue
         if text[i] == "\x1b" and i + 1 < len(text) and text[i + 1] == "[":
             j = i + 2
             while j < len(text) and not ("@" <= text[j] <= "~"):
@@ -71,7 +76,7 @@ def last_cursor(data):
 
 
 class MarkTermTest(unittest.TestCase):
-    def spawn(self, args, events=True, rows=ROWS, cols=COLS):
+    def spawn(self, args, events=True, rows=ROWS, cols=COLS, graphics="off"):
         master, slave = pty.openpty()
         import fcntl
         import struct
@@ -83,6 +88,9 @@ class MarkTermTest(unittest.TestCase):
             env["MARKTERM_EVENTS"] = "1"
         else:
             env.pop("MARKTERM_EVENTS", None)
+        # El harness no es kitty aunque herede KITTY_WINDOW_ID: gráficos off
+        # salvo que el test pida el protocolo explícitamente.
+        env["MARKTERM_GRAPHICS"] = graphics
         proc = subprocess.Popen(
             [str(BIN)] + args,
             stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
@@ -1853,6 +1861,52 @@ class MarkTermTest(unittest.TestCase):
             if proc.poll() is None:
                 proc.kill(); proc.wait()
             os.close(master)
+
+    def test_kitty_graphics_emit_apc_and_delete(self):
+        import tempfile
+        fd, ppm = tempfile.mkstemp(prefix="markterm-kitty-", suffix=".ppm")
+        with os.fdopen(fd, "wb") as f:
+            f.write(b"P6\n2 4\n255\n")
+            f.write(bytes([
+                255, 0, 0, 0, 255, 0,
+                0, 255, 0, 255, 0, 0,
+                0, 0, 255, 255, 255, 255,
+                255, 255, 255, 0, 0, 255,
+            ]))
+
+        def run(graphics):
+            master, proc = self.spawn([], events=False, graphics=graphics)
+            out = bytearray()
+            try:
+                self.drain(master, 0.8)
+                os.write(master, ("python3 scripts/markterm-image.py 78 %s 2 2 APCTEST\n"
+                                  % ppm).encode())
+                self.expect_text(master, out, "Imagen: APCTEST (2x2 celdas)",
+                                 timeout=20)
+                os.write(master, b"exit\r")
+                out.extend(self.drain(master, 1.2))
+            finally:
+                if proc.poll() is None:
+                    proc.kill(); proc.wait()
+                os.close(master)
+            return bytes(out)
+
+        try:
+            on = run("kitty")
+            self.assertIn(b"\x1b_Ga=t,f=24,s=2,v=4,i=", on)
+            self.assertIn(b"\x1b_Ga=p,i=", on)
+            self.assertIn("▀▀", "\n".join(reconstruct(on)))
+            # Al salir se borra la imagen transmitida.
+            self.assertIn(b"\x1b_Ga=d,d=i,i=", on)
+
+            off = run("off")
+            self.assertNotIn(b"\x1b_G", off)
+            self.assertIn("▀▀", "\n".join(reconstruct(off)))
+        finally:
+            try:
+                os.unlink(ppm)
+            except OSError:
+                pass
 
     def test_exit_closes_markterm_with_active_elements(self):
         master, proc = self.spawn([], events=False)

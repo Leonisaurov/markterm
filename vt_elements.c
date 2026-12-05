@@ -263,6 +263,7 @@ bool image_load(Vt* vt, VtMark* m, const char* path) {
     m->image_pixels = pixels;
     m->image_w = width;
     m->image_h = height;
+    m->image_serial++;
     image_dirty_rows(vt, m);
     return true;
 }

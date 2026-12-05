@@ -1281,6 +1281,123 @@ static void test_image_element(void) {
     puts("image element OK");
 }
 
+typedef struct {
+    char data[16384];
+    size_t len;
+} GraphicsCapture;
+
+static void capture_graphics(const char* data, size_t len, void* ctx) {
+    GraphicsCapture* c = ctx;
+    if (c->len + len >= sizeof(c->data)) return;
+    memcpy(c->data + c->len, data, len);
+    c->len += len;
+    c->data[c->len] = '\0';
+}
+
+static void write_graphics_ppm(const char* path, int w, int h,
+                               const unsigned char* pixels) {
+    FILE* f = fopen(path, "wb");
+    assert(f != NULL);
+    fprintf(f, "P6\n%d %d\n255\n", w, h);
+    assert(fwrite(pixels, 1, (size_t)w * (size_t)h * 3, f) ==
+           (size_t)w * (size_t)h * 3);
+    fclose(f);
+}
+
+static void test_kitty_graphics(void) {
+    const char* path = "/tmp/markterm-test-kitty.ppm";
+    const unsigned char red[3] = {255, 0, 0};
+    write_graphics_ppm(path, 1, 1, red);
+
+    Vt* vt = make_vt(8, 40);
+    vt->graphics_mode = VT_GRAPHICS_KITTY;
+    char seq[256];
+    snprintf(seq, sizeof(seq), "\x1b]9937;88;Foto;%s\x07", path);
+    vt_feed(vt, seq, strlen(seq));
+    vt->force_redraw = true;
+    (void)vt_render(vt);  // como el bucle real: fija la fila del elemento
+
+    GraphicsCapture cap = {0};
+    vt_graphics_emit(vt, capture_graphics, &cap);
+    // 1x1 rojo: base64 "/wAA" y colocación de una celda.
+    assert(strstr(cap.data, "\x1b_Ga=t,f=24,s=1,v=1,i=1,q=2;/wAA") != NULL);
+    assert(strstr(cap.data, "\x1b_Ga=p,i=1,p=1,c=1,r=1,z=1,q=2") != NULL);
+
+    // Sin cambios no se retransmite ni se recoloca.
+    size_t stable = cap.len;
+    vt_graphics_emit(vt, capture_graphics, &cap);
+    assert(cap.len == stable);
+
+    // Mover el elemento recoloca la misma imagen (no la reenvía).
+    VtMark* m = find_element(vt, 88);
+    assert(m != NULL);
+    m->x = 3;
+    vt_graphics_emit(vt, capture_graphics, &cap);
+    const char* moved = cap.data + stable;
+    assert(strstr(moved, "a=p,i=1,p=1,c=1,r=1") != NULL);
+    assert(strstr(moved, "a=t") == NULL);
+
+    // Recargar invalida la imagen anterior y transmite con id nuevo.
+    const unsigned char blue[3] = {0, 0, 255};
+    write_graphics_ppm(path, 1, 1, blue);
+    vt_feed(vt, seq, strlen(seq));
+    size_t before = cap.len;
+    vt_graphics_emit(vt, capture_graphics, &cap);
+    const char* reload = cap.data + before;
+    assert(strstr(reload, "a=d,d=i,i=1") != NULL);
+    assert(strstr(reload, "i=2,q=2") != NULL);
+    assert(strstr(reload, "/wAA") == NULL);   // ya no es rojo
+    assert(strstr(reload, "AAD/") != NULL);  // azul 00 00 ff
+
+    // Imagen grande: el base64 se trocea con m=1 y termina con m=0.
+    enum { GW = 64, GH = 24 };
+    unsigned char big[GW * GH * 3];
+    memset(big, 0x7f, sizeof(big));
+    write_graphics_ppm(path, GW, GH, big);
+    vt_feed(vt, seq, strlen(seq));
+    before = cap.len;
+    vt_graphics_emit(vt, capture_graphics, &cap);
+    const char* chunks = cap.data + before;
+    assert(strstr(chunks, ",m=1") != NULL);
+    assert(strstr(chunks, "m=0;") != NULL);
+    assert(strstr(chunks, "c=64,r=12") != NULL);  // 24 px = 12 filas
+
+    // Si el elemento desaparece se borra su imagen en el host.
+    m->active = false;
+    before = cap.len;
+    vt_graphics_emit(vt, capture_graphics, &cap);
+    assert(strstr(cap.data + before, "a=d,d=i,i=3") != NULL);
+
+    // clear borra lo transmitido y reinicia el estado.
+    m->active = true;
+    before = cap.len;
+    vt_graphics_emit(vt, capture_graphics, &cap);
+    assert(strstr(cap.data + before, "i=4,q=2") != NULL);
+
+    // Un repintado completo (CSI 2J) obliga a retransmitir la imagen.
+    vt->force_redraw = true;
+    (void)vt_render(vt);
+    before = cap.len;
+    vt_graphics_emit(vt, capture_graphics, &cap);
+    assert(strstr(cap.data + before, "a=t,f=24") != NULL);
+    assert(strstr(cap.data + before, "i=5,q=2") != NULL);
+
+    before = cap.len;
+    vt_graphics_clear(vt, capture_graphics, &cap);
+    assert(strstr(cap.data + before, "a=d,d=i,i=5") != NULL);
+
+    // Con el protocolo apagado no se emite nada.
+    cap.len = 0;
+    cap.data[0] = '\0';
+    vt->graphics_mode = VT_GRAPHICS_OFF;
+    vt_graphics_emit(vt, capture_graphics, &cap);
+    assert(cap.len == 0);
+
+    vt_deinit(vt);
+    remove(path);
+    puts("kitty graphics OK");
+}
+
 static void test_horizontal_offset(void) {
     Vt* vt = make_vt(6, 40);
     vt_feed(vt, "\x1b]9935;10\x07\x1b]9934;7;Hola\x07",
@@ -1369,6 +1486,7 @@ int main(void) {
     test_element_styles();
     test_text_element();
     test_image_element();
+    test_kitty_graphics();
     test_horizontal_offset();
     puts("markterm vt OK");
     return 0;

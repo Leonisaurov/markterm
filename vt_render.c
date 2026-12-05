@@ -670,6 +670,8 @@ const char* vt_render(Vt* vt) {
     if (full) {
         append(&buf, &len, &cap, "\x1b[2J", 4);
         vt->force_redraw = false;
+        // El host borra también sus imágenes al limpiar la pantalla.
+        vt->graphics_reset = true;
     }
 
     // Precompute rows that can be overlaid, so the hot per-cell loop never

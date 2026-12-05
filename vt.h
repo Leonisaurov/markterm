@@ -43,6 +43,20 @@ typedef struct {
     uint8_t mask;
 } VtStyle;
 
+/* Host graphics protocol used for <image>; 0 keeps the half-block fallback. */
+#define VT_GRAPHICS_OFF   0
+#define VT_GRAPHICS_KITTY 1
+
+typedef void (*VtGraphicsSink)(const char* data, size_t len, void* ctx);
+
+typedef struct {
+    unsigned int image_id;      /* id transmitido al host (0 = ninguno) */
+    unsigned int placement_id;  /* id de colocación emparejado con image_id */
+    unsigned int serial;        /* image_serial de la imagen transmitida */
+    int row, col, cols, rows;   /* última colocación conocida */
+    bool placed;
+} VtImageSlot;
+
 typedef struct {
     uint32_t cp;
     uint32_t combining; /* optional combining codepoint drawn on this cell */
@@ -99,6 +113,7 @@ typedef struct {
     bool active;
     int image_w, image_h;       /* píxeles RGB (1 columna × 2 filas por celda) */
     uint8_t* image_pixels;      /* owned; VT_IMAGE_MAX_BYTES como máximo */
+    unsigned int image_serial;  /* sube en cada carga válida (gráficos nativos) */
     VtStyle style;   /* colors/attributes chosen by the host (OSC 9932/9933) */
 } VtMark;
 
@@ -186,6 +201,12 @@ typedef struct {
     int spawn_fds[VT_MAX_SPAWN_FDS];
     int spawn_count;
 
+    /* Native image protocol (kitty graphics) state. */
+    int graphics_mode;              /* VT_GRAPHICS_* */
+    unsigned int graphics_next_id;  /* ids 1..2^32-1 para el host */
+    VtImageSlot image_slots[VT_MAX_MARKS];
+    bool graphics_reset;            /* el último frame emitió CSI 2J */
+
     /* Differential renderer state */
     VtCell shadow[VT_MAX_ROWS][VT_MAX_COLS];
     bool shadow_valid;
@@ -228,6 +249,11 @@ void vt_drain_spawn_fds(Vt* vt);
 unsigned int vt_mouse_modes(const Vt* vt);
 bool vt_has_active_marks(const Vt* vt);
 bool vt_take_clipboard(Vt* vt, char* out, size_t cap);
+
+/* Native image protocol: detecta el host y emite/borra las imágenes. */
+int vt_graphics_detect(void);
+void vt_graphics_emit(Vt* vt, VtGraphicsSink sink, void* ctx);
+void vt_graphics_clear(Vt* vt, VtGraphicsSink sink, void* ctx);
 bool vt_take_link_host(Vt* vt, char* out, size_t cap);
 bool vt_modal_active(const Vt* vt);
 void vt_modal_feed(Vt* vt, unsigned char c);
