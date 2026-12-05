@@ -525,6 +525,9 @@ static void test_elements(void) {
     char host[600];
     assert(vt_take_link_host(vt, host, sizeof(host)));
     assert(strstr(host, "\x1b]8;;https://x") != NULL);
+    // Solo el OSC8: si la etiqueta se pinta en el host, aparece en la
+    // posición actual del cursor y corrompe filas del frame.
+    assert(strstr(host, "ENLACE") == NULL);
     assert(vt_element_at(vt, 0, 0) >= 0);
     assert(vt_element_click(vt, 0, 0, 0));
     assert(reply_buffer[0] == '\0');  // el evento se queda en markterm

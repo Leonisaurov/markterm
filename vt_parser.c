@@ -437,16 +437,16 @@ void finish_osc(Vt* vt) {
             }
             set_element_text(m, n > 1 ? f[1] : f[0]);
             if (m->url[0] != '\0') {
+                // Solo el OSC8, sin etiqueta: si se incluye el texto, el host
+                // lo pinta en la posición actual del cursor (no en la fila
+                // del elemento) y corrompe el repintado.
                 const size_t overhead = 12;  // OSC8 prefix + BEL + reset
                 size_t room = sizeof(vt->link_host) - 1 - overhead;
-                size_t ulen = strlen(m->url), tlen = strlen(m->text);
-                if (ulen + tlen > room) {
-                    ulen = room / 2;
-                    tlen = room - ulen;
-                }
+                size_t ulen = strlen(m->url);
+                if (ulen > room) ulen = room;
                 int len = snprintf(vt->link_host, sizeof(vt->link_host),
-                                   "\x1b]8;;%.*s\x07%.*s\x1b]8;;\x07",
-                                   (int)ulen, m->url, (int)tlen, m->text);
+                                   "\x1b]8;;%.*s\x07\x1b]8;;\x07",
+                                   (int)ulen, m->url);
                 if (len > 0) vt->link_host_dirty = true;
             }
         }

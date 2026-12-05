@@ -331,13 +331,38 @@ static void process_input(Input* in, unsigned char c, Vt* v,
     if (*forward_len < 4096) forward[(*forward_len)++] = (char)c;
 }
 
+// stdout puede quedar sin bloqueo si comparte la descripción de archivo con
+// stdin (el harness los abre con el mismo pty). Un frame debe llegar entero:
+// esperar a que el host drene en vez de abandonar y perder el resto.
+static bool write_host(const char* data, size_t len) {
+    size_t offset = 0;
+    while (offset < len) {
+        ssize_t n = write(STDOUT_FILENO, data + offset, len - offset);
+        if (n > 0) {
+            offset += (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            struct pollfd pfd = {STDOUT_FILENO, POLLOUT, 0};
+            int ready;
+            do {
+                ready = poll(&pfd, 1, -1);
+            } while (ready < 0 && errno == EINTR);
+            if (ready >= 0) continue;
+        }
+        return false;
+    }
+    return true;
+}
+
 // F12 alterna la captura de ratón. Con captura desactivada el terminal
 // anfitrión vuelve a manejar el ratón y se puede seleccionar texto.
 static void toggle_mouse_capture(void) {
     mouse_capture = !mouse_capture;
     const char* seq = mouse_capture ? "\x1b[?1000h\x1b[?1006h"
                                     : "\x1b[?1000l\x1b[?1006l";
-    ti_write_all(STDOUT_FILENO, seq, strlen(seq));
+    (void)write_host(seq, strlen(seq));
 }
 
 static void restore_host_terminal(bool have_term, int flags,
@@ -351,7 +376,13 @@ static void draw(Vt* v) {
     const char* frame = vt_render(v);
     if (frame != NULL) {
         size_t n = strlen(frame);
-        if (n > 0) ti_write_all(STDOUT_FILENO, frame, n);
+        if (n > 0 && !write_host(frame, n)) {
+            // El frame no llegó entero al host: el shadow ya lo da por
+            // pintado, así que repintar todo en el siguiente ciclo para no
+            // dejar celdas perdidas.
+            v->force_redraw = true;
+            v->dirty = true;
+        }
     }
 }
 
@@ -375,7 +406,7 @@ static void flush_clipboard(Vt* v) {
     char buf[320];
     int n = snprintf(buf, sizeof(buf), "\x1b]52;%s;%s\x07",
                      v->clipboard_sel, clip);
-    if (n > 0) ti_write_all(STDOUT_FILENO, buf, (size_t)n);
+    if (n > 0) (void)write_host(buf, (size_t)n);
 }
 
 int main(int argc, char** argv) {
@@ -491,16 +522,16 @@ int main(int argc, char** argv) {
     }
 
     // Save the host cursor before taking over the alternate screen.
-    ti_write_all(STDOUT_FILENO, "\x1b[s", 3);
+    (void)write_host("\x1b[s", 3);
     // Ask the host terminal to send wheel events to us instead of scrolling
     // its own scrollback. SGR (1006) is the modern, unambiguous format.
     const char* no_mouse = getenv("MARKTERM_NO_MOUSE");
     if (no_mouse != NULL && strcmp(no_mouse, "1") == 0) mouse_capture = false;
     const char* mouse_on = mouse_capture ? "\x1b[?1000h\x1b[?1006h\x1b[?7l"
                                          : "\x1b[?7l";
-    ti_write_all(STDOUT_FILENO, mouse_on, strlen(mouse_on));
+    (void)write_host(mouse_on, strlen(mouse_on));
     const char* enter = "\x1b[?1049h\x1b[2J\x1b[H";
-    ti_write_all(STDOUT_FILENO, enter, strlen(enter));
+    (void)write_host(enter, strlen(enter));
     draw(&vt);
 
     char buffer[4096];
@@ -559,12 +590,12 @@ int main(int argc, char** argv) {
                     int len = snprintf(title_buf, sizeof(title_buf),
                                        "\x1b]0;%s\x07", vt.title);
                     if (len > 0) {
-                        ti_write_all(STDOUT_FILENO, title_buf, (size_t)len);
+                        (void)write_host(title_buf, (size_t)len);
                     }
                 }
                 char link[VT_MARK_TEXT];
                 if (vt_take_link_host(&vt, link, sizeof(link))) {
-                    ti_write_all(STDOUT_FILENO, link, strlen(link));
+                    (void)write_host(link, strlen(link));
                 }
             } else if (n == 0 || (n < 0 && errno != EINTR)) {
                 if (vt_has_active_marks(&vt) && !child_gone) {
@@ -625,9 +656,9 @@ int main(int argc, char** argv) {
     // where it was, visible, with default attributes.
     const char* mouse_off = mouse_capture ? "\x1b[?7h\x1b[?1000l\x1b[?1006l"
                                           : "\x1b[?7h";
-    ti_write_all(STDOUT_FILENO, mouse_off, strlen(mouse_off));
+    (void)write_host(mouse_off, strlen(mouse_off));
     const char* leave = "\x1b[?1049l\x1b[0m\x1b[u\x1b[?25h";
-    ti_write_all(STDOUT_FILENO, leave, strlen(leave));
+    (void)write_host(leave, strlen(leave));
     ti_pty_close(&pty);
     if (dump_state) write_state(dump_path, &vt);
     restore_host_terminal(have_term, flags, &saved);
