@@ -60,13 +60,22 @@ typedef struct {
     bool placed;
 } VtImageSlot;
 
-/* Un clip de VideoView: frames PPM en disco, avanzados por vt_tick. */
+/* Un clip de VideoView: un archivo de vídeo que el motor decodifica con
+ * ffmpeg y avanza desde vt_tick. frame_buf guarda el frame en curso. */
 typedef struct {
-    char dir[VT_PATH_MAX];
-    char prefix[VT_VIDEO_PREFIX_MAX];
-    int frames;
+    char path[VT_PATH_MAX];
+    char name[VT_VIDEO_PREFIX_MAX];
     int fps;
-    int pos;
+    int cols, rows;         /* celdas que ocupa el stage en la rejilla */
+    int width, height;      /* píxeles RGB decodificados para el stage */
+    int frames;             /* total de frames; 0 = desconocido */
+    int pos;                /* frame que se está mostrando */
+    int decoder;            /* pid de ffmpeg (0 = ninguno) */
+    int fd;                 /* pipe de frames RGB (-1 = ninguno) */
+    size_t buf_len;         /* bytes recibidos del frame en curso */
+    uint8_t* frame_buf;     /* owned; width * height * 3 */
+    bool failed;            /* ffmpeg no arrancó o el archivo no se pudo leer */
+    bool decoded_any;       /* ya se publicó al menos un frame */
 } VtVideo;
 
 typedef struct {
@@ -123,11 +132,23 @@ typedef struct {
     char action[VT_MARK_TEXT];  /* acción genérica (OSC 9929) */
     uint32_t codepoints[VT_MARK_TEXT]; /* decoded UTF-8 codepoints */
     bool active;
-    int image_w, image_h;       /* píxeles RGB (1 columna × 2 filas por celda) */
+    int image_w, image_h;       /* píxeles RGB de la imagen */
+    /* Celdas que ocupa la imagen. 0 = deducirlas de image_w/image_h (una
+     * columna por píxel y dos filas por celda, el respaldo en medios bloques).
+     * VideoView las fija para decodificar con más resolución que la rejilla. */
+    int image_cols, image_rows;
     uint8_t* image_pixels;      /* owned; VT_IMAGE_MAX_BYTES como máximo */
     unsigned int image_serial;  /* sube en cada carga válida (gráficos nativos) */
     VtStyle style;   /* colors/attributes chosen by the host (OSC 9932/9933) */
 } VtMark;
+
+static inline int vt_image_cells_x(const VtMark* m) {
+    return m->image_cols > 0 ? m->image_cols : m->image_w;
+}
+
+static inline int vt_image_cells_y(const VtMark* m) {
+    return m->image_rows > 0 ? m->image_rows : (m->image_h + 1) / 2;
+}
 
 typedef struct Vt {
     VtCell cells[VT_MAX_ROWS][VT_MAX_COLS];
@@ -218,6 +239,8 @@ typedef struct Vt {
     unsigned int graphics_next_id;  /* ids 1..2^32-1 para el host */
     VtImageSlot image_slots[VT_MAX_MARKS];
     bool graphics_reset;            /* el último frame emitió CSI 2J */
+    char* graphics_buf;             /* salida APC reutilizada entre frames */
+    size_t graphics_cap;
     // Hook para cambiar el modo gráfico desde una acción (main.c).
     void (*graphics_mode_set)(struct Vt* vt, int mode);
 

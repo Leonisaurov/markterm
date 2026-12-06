@@ -452,6 +452,7 @@ int main(int argc, char** argv) {
                    "Opciones: -V/--version, -h/--help, --demo, --dump-state PATH\n"
                    "MARKTERM_GRAPHICS=kitty|off fuerza/desactiva imágenes nativas.\n"
                    "F6: foco de teclado (flechas/Tab, Enter activa).\n"
+                   "q: salir cuando el comando envuelto ya terminó.\n"
                    "SIGUSR1 vuelca el estado a PATH sin salir.\n");
             return 0;
         }
@@ -649,8 +650,20 @@ int main(int argc, char** argv) {
             ssize_t n = read(STDIN_FILENO, buffer, sizeof(buffer));
             if (n > 0) {
                 for (ssize_t i = 0; i < n; i++) {
-                    process_input(&input, (unsigned char)buffer[i], &vt,
-                                  forward, &forward_len);
+                    unsigned char ch = (unsigned char)buffer[i];
+                    // Con el comando envuelto ya terminado no hay shell a la
+                    // que reenviar: q cierra la vista sin mezclarlo con un
+                    // Ctrl-C. En una shell interactiva la tecla sigue normal.
+                    // Un campo de texto o el modo foco también reciben la
+                    // tecla: ahí q es texto normal, no una orden de salida.
+                    if (child_gone && ch == 'q' && !input.in_esc &&
+                        !input.paste && input.mouse_bytes == 0 &&
+                        !vt_modal_active(&vt) && !vt_edit_active(&vt) &&
+                        !vt_focus_active(&vt)) {
+                        quit_requested = true;
+                        break;
+                    }
+                    process_input(&input, ch, &vt, forward, &forward_len);
                 }
                 if (forward_len > 0 && !child_gone) {
                     ti_write_all(pty.master, forward, forward_len);

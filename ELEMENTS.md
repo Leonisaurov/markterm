@@ -10,7 +10,7 @@ Estado: **todos implementados** (ronda `ebfdeb0` + commit de elementos). `✓` =
 |---|---|---|---|---|
 | `<mark>` | `OSC 9901;<texto> BEL` | texto que se desplaza y reaparece | salida pura | implementado |
 | limpiar | `OSC 9902 BEL` | borra marks/separadores | salida pura | implementado |
-| `<hr>` | `OSC 9903 BEL` | línea blanca a todo lo ancho | salida pura | implementado |
+| `<hr>` | `OSC 9903[;<id>] BEL` | línea blanca a todo lo ancho; id opcional para poder cerrarla | salida pura | implementado |
 | velocidad | `OSC 9904;<cps> BEL` | cps por defecto (1..60) | salida pura | implementado |
 | `<a>` | `OSC 9905;<url>;<label> BEL` | run subrayado anclado a línea; emite `OSC 8` al host | clic → `OSC 52` al portapapeles y URL visible; **no captura teclado** | 1 |
 | `<progress>` | `OSC 9907;<id>;<0..100> BEL` (crea; id repetido → nueva barra), `OSC 9922;<id>;<0..100>` (actualiza por id), `OSC 9921;<0..100> BEL` (crea con id único) | barra reutilizando `VtMark`; ids de markterm ≥ 100000 no colisionan | salida pura, riesgo cero | 2 |
@@ -29,7 +29,7 @@ Estado: **todos implementados** (ronda `ebfdeb0` + commit de elementos). `✓` =
 | `<edittext>` | `OSC 9931;<id>;<label>;<valor>;<action> BEL` | campo de texto en línea; clic lo enfoca, Enter ejecuta su acción, Esc cancela | captura teclado solo mientras tiene el foco | implementado |
 | `<text>` | `OSC 9934;<id>;<texto> BEL` | etiqueta estática de una línea, con estilo y asignada a un panel | salida pura; el clic se consume sin efecto | implementado |
 | `<sparkline>` | `OSC 9936;<id>;<label>;<v1,v2,...>;<max>[;<unidad>] BEL`; acciones `sparkpush\|<id>\|<valor>`, `sparkset\|<id>\|<valores>` | historial compacto de hasta 32 muestras con bloques Unicode y último valor; `unidad` opcional permite `240ms` en vez de `%`; se actualiza sin crear filas | clic muestra el último valor; el hijo puede añadir muestras | implementado |
-| `<image>` | `OSC 9937;<id>;<label>;<path> BEL`; acción `imageload\|<id>\|<path>` | imagen PPM P6 local como overlay multfila; con kitty se transmite en RGB nativo (`a=t`) y se coloca (`a=p`), y siempre queda el respaldo de medios bloques `▀` (píxel superior en `fg`, inferior en `bg`); mismo id recarga y conserva la línea | clic consume; `imageload` permite selectores y VideoView; no captura teclado | implementado |
+| `<image>` | `OSC 9937;<id>;<label>;<path> BEL`; acción `imageload\|<id>\|<path>` | imagen PPM P6 local como overlay multfila; con kitty se transmite en RGB nativo (`a=t`) y se coloca (`a=p`), y siempre queda el respaldo de medios bloques `▀` (píxel superior en `fg`, inferior en `bg`); mismo id recarga y conserva la línea | clic consume; `imageload` permite selectores; no captura teclado | implementado |
 | tema | `OSC 9930;<0..2> BEL`, acción `theme\|<n>` / `theme\|sel` | paleta real: auto, claro, oscuro | cambia los colores del render | implementado |
 | estilo pendiente | `OSC 9932;<fg>;<bg>;<attrs> BEL`, `9932;reset` | colores y atributos de los elementos registrados después | salida pura | implementado |
 | estilo por id | `OSC 9933;<id>;<fg>;<bg>;<attrs> BEL` | recolorea un elemento existente; id 0 = toast activo | salida pura | implementado |
@@ -39,7 +39,7 @@ Estado: **todos implementados** (ronda `ebfdeb0` + commit de elementos). `✓` =
 | desplazamiento | `OSC 9935;<columna> BEL` | columna donde se dibujan los elementos registrados a continuación | salida pura; permite layouts de varias columnas | implementado |
 | navegación | **↑/↓** dentro de un `<select>` | mueve la opción resaltada | Enter confirma, Esc cancela | implementado |
 | foco teclado | **F6**, flechas/Tab, **Enter** | recorre los elementos visibles en orden visual | Enter activa; otra tecla vuelve a la shell | implementado |
-| VideoView | acción `videoset\|<idx>\|<dir>\|<prefijo>\|<frames>\|<fps>` + `videostage\|<image>\|<barra>\|<estado>`; `scripts/markterm-video.py` reemite `9937` por frame | clip como secuencia de frames PPM; `vt_tick` avanza y recarga el `<image>` del stage, actualiza barra y tiempo | `videopause`, `videonext`, `videoprev`, `videoseek\|<frames>`, `graphtoggle`; `scripts/markterm-demo-video.py` genera tres clips y los reproduce | implementado |
+| VideoView | acción `videoset\|<idx>\|<archivo>\|<fps>\|<columnas>\|<filas>[\|<nombre>]` + `videostage\|<image>\|<barra>\|<estado>` | clip = archivo de vídeo real (mp4/mkv/webm); el motor lanza `ffmpeg`, lee frames RGB24 y los publica en el `<image>` del stage; `ffprobe` aporta la duración; no hay frames pre-renderizados | `videopause`, `videonext`, `videoprev`, `videoseek\|<frames>`, `graphtoggle`; el stage se decodifica al doble de resolución de la rejilla (kitty la muestra nativa y unicode la muestrea a medios bloques); kitty reenvía cada frame con el mismo id de imagen; `scripts/markterm-video.py` reproduce un archivo y `markterm-demo-video.py` genera tres MP4; `q` cierra la vista si el script se lanzó como comando envuelto | implementado |
 
 ## Colores y estilo de cada elemento
 

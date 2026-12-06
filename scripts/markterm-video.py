@@ -1,149 +1,130 @@
 #!/usr/bin/env python3
-"""VideoView sobre <image>: actualiza el mismo id con cada frame.
+"""VideoView real: reproduce un archivo de vídeo dentro de markterm.
 
-Modo archivo (requiere ffmpeg):
-  python3 scripts/markterm-video.py 99 video.mp4 --cols 48 --rows 9 --fps 10
+  python3 scripts/markterm-video.py video.mp4
+  python3 scripts/markterm-video.py 99 video.mp4 --cols 48 --rows 12 --fps 12
 
-Modo demo, sin dependencias:
-  python3 scripts/markterm-video.py --demo 99 --cols 48 --rows 9 --frames 60
-
-El script permanece en primer plano. Ctrl-C lo detiene y deja el último frame.
+El script solo registra el clip y monta los controles; termina enseguida.
+markterm arranca ffmpeg, decodifica los frames y los pinta (kitty nativo si el
+host lo soporta, medios bloques Unicode si no). No hay que dejar ningún
+proceso vivo ni pulsar Ctrl-C: pausa, seek y cambio de modo son botones.
 """
 import argparse
-import math
 import os
 import pathlib
 import shutil
-import subprocess
-import tempfile
-import time
 
 from markterm_osc import emit, require_markterm
+from markterm_style import THEMES, offset, reset_offset, reset_style, style
 
 
-def write_ppm(path, width, height, pixels):
-    tmp = path.with_suffix(".tmp")
-    tmp.write_bytes(b"P6\n%d %d\n255\n" % (width, height) + pixels)
-    os.replace(tmp, path)
+def terminal_size():
+    try:
+        return os.get_terminal_size(1)
+    except OSError:
+        return os.terminal_size((80, 24))
 
 
-def demo_frame(width, height, frame):
-    pixels = bytearray(width * height * 3)
-    for y in range(height):
-        for x in range(width):
-            wave = math.sin((x + frame * 2) * 0.18) + math.cos((y - frame) * 0.30)
-            r = int(25 + 60 * (wave + 2) / 4)
-            g = int(80 + 120 * (x / max(1, width - 1)))
-            b = int(120 + 100 * (1 - y / max(1, height - 1)))
-            i = (y * width + x) * 3
-            pixels[i:i + 3] = bytes((r, g, b))
-    return bytes(pixels)
-
-
-def read_exact(stream, size):
-    buf = bytearray()
-    while len(buf) < size:
-        chunk = stream.read(size - len(buf))
-        if not chunk:
-            return None
-        buf.extend(chunk)
-    return bytes(buf)
-
-
-def ffmpeg_command(path, width, height, fps):
-    vf = ("scale=%d:%d:force_original_aspect_ratio=decrease,"
-          "pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=black" %
-          (width, height, width, height))
-    return ["ffmpeg", "-loglevel", "error", "-i", path,
-            "-vf", vf, "-r", str(fps), "-f", "rawvideo",
-            "-pix_fmt", "rgb24", "pipe:1"]
+def video_layout():
+    """Tamaño 16:9 del stage que cabe sin tapar los controles."""
+    cols, rows = terminal_size()
+    pixel_h = max(4, min((rows - 8) * 2, 56))
+    pixel_w = min(max(4, cols - 4), pixel_h * 16 // 9)
+    pixel_h = pixel_w * 9 // 16
+    if pixel_h % 2:
+        pixel_h += 1
+    return max(4, pixel_w), max(4, pixel_h)
 
 
 def main():
     parser = argparse.ArgumentParser(description="VideoView para markterm")
-    parser.add_argument("id", nargs="?", type=int, default=99)
-    parser.add_argument("path", nargs="?", help="archivo de vídeo (ffmpeg)")
-    parser.add_argument("--demo", action="store_true",
-                        help="animación sintética, sin ffmpeg")
-    parser.add_argument("--cols", type=int, default=48)
-    parser.add_argument("--rows", type=int, default=9)
-    parser.add_argument("--fps", type=float, default=10.0)
-    parser.add_argument("--frames", type=int, default=0,
-                        help="límite de frames; 0 = hasta el final o Ctrl-C")
-    parser.add_argument("--loop", action="store_true",
-                        help="repetir el vídeo al terminar")
+    parser.add_argument("id", nargs="?", type=int, default=90)
+    parser.add_argument("path", help="archivo de vídeo (mp4, mkv, webm...)")
+    parser.add_argument("--cols", type=int, default=0,
+                        help="ancho del stage en celdas (0 = automático)")
+    parser.add_argument("--rows", type=int, default=0,
+                        help="alto del stage en filas (0 = automático)")
+    parser.add_argument("--fps", type=int, default=12,
+                        help="frames por segundo de reproducción")
     args = parser.parse_args()
 
     require_markterm()
-    try:
-        term_cols, term_rows = os.get_terminal_size(1)
-    except OSError:
-        term_cols, term_rows = 80, 24
-    cols = min(max(4, args.cols), max(4, term_cols))
-    rows = min(max(2, args.rows), max(2, term_rows - 3))
-    if not args.demo and (args.path is None or shutil.which("ffmpeg") is None):
-        raise SystemExit("VideoView requiere un archivo y ffmpeg, o usa --demo")
+    source = pathlib.Path(args.path).expanduser()
+    if not source.is_file():
+        raise SystemExit("VideoView: no existe el archivo %s" % source)
+    for tool in ("ffmpeg", "ffprobe"):
+        if shutil.which(tool) is None:
+            raise SystemExit("VideoView necesita %s en el PATH" % tool)
 
-    width, height = cols, rows * 2
-    frame_size = width * height * 3
-    cache = pathlib.Path(tempfile.gettempdir()) / "markterm-images"
-    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
-    ppm = cache / ("video-%d-%d.ppm" % (os.getpid(), args.id))
+    cols, rows = terminal_size()
+    if args.cols > 0 and args.rows > 0:
+        width, height = args.cols, args.rows * 2
+    else:
+        width, height = video_layout()
+        if args.cols > 0:
+            width = min(args.cols, max(4, cols - 4))
+            height = width * 9 // 16
+        if args.rows > 0:
+            height = args.rows * 2
+            width = height * 16 // 9
+        width = max(4, min(width, max(4, cols - 4)))
+        height = max(4, min(height, max(4, (rows - 8) * 2)))
+        height += height % 2
+    stage = args.id
+    bar = args.id + 1
+    status = args.id + 2
+    left = max(1, (cols - min(width, 58)) // 2)
 
-    first = demo_frame(width, height, 0) if args.demo else None
-    if first is not None:
-        write_ppm(ppm, width, height, first)
-        os.write(1, b"\n")
-        emit("9937;%d;VideoView;%s" % (args.id, ppm))
-        os.write(1, b"\n" * (rows + 1))
-        print("VideoView: %dx%d, %.0f fps. Ctrl-C para detener." %
-              (width, height, args.fps), flush=True)
-        first = None
+    name = source.stem.upper()
+    P = THEMES["aurora"]
 
-    delay = 1.0 / max(0.1, args.fps)
-    count = 0
-    ffmpeg = None
-    try:
-        while args.frames <= 0 or count < args.frames:
-            started = time.monotonic()
-            if args.demo:
-                frame = demo_frame(width, height, count)
-            else:
-                if ffmpeg is None:
-                    ffmpeg = subprocess.Popen(
-                        ffmpeg_command(args.path, width, height, args.fps),
-                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-                frame = read_exact(ffmpeg.stdout, frame_size)
-                if frame is None:
-                    ffmpeg.wait()
-                    ffmpeg = None
-                    if args.loop:
-                        continue
-                    break
-            if count == 0 and not args.demo:
-                # El primer frame también reserva las filas del overlay.
-                write_ppm(ppm, width, height, frame)
-                os.write(1, b"\n")
-                emit("9937;%d;VideoView;%s" % (args.id, ppm))
-                os.write(1, b"\n" * (rows + 1))
-                print("VideoView: %dx%d, %.0f fps. Ctrl-C para detener." %
-                      (width, height, args.fps), flush=True)
-            elif count > 0 or not args.demo:
-                write_ppm(ppm, width, height, frame)
-                emit("9937;%d;VideoView;%s" % (args.id, ppm))
-            count += 1
-            elapsed = time.monotonic() - started
-            if delay > elapsed:
-                time.sleep(delay - elapsed)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        if ffmpeg is not None:
-            ffmpeg.terminate()
-            try:
-                ffmpeg.wait(timeout=1)
-            except subprocess.TimeoutExpired:
-                ffmpeg.kill()
+    # Cierra los elementos de una ejecución anterior con los mismos ids; si
+    # no, las etiquetas y el stage se quedan anclados en las filas viejas.
+    for element_id in (stage, bar, status, args.id + 10, args.id + 11,
+                       args.id + 12, args.id + 13, args.id + 20,
+                       args.id + 21):
+        emit("9929;close|%d" % element_id)
+
+    offset(left)
+    style(P["accent"], None, "bold")
+    emit("9934;%d;%s" % (args.id + 21, name))
+    os.write(1, b"\n")
+    style(P["text"], None, "bold")
+    emit("9934;%d;cargando..." % status)
+    os.write(1, b"\n")
+    style(P["accent"], None, "bold")
+    emit("9934;%d;" % bar)
+    os.write(1, b"\n")
+    reset_style()
+
+    # El motor decodifica el archivo; el <image> del stage se crea aquí.
+    emit("9929;videoset|0|%s|%d|%d|%d|%s"
+         % (source, args.fps, width, height // 2, name))
+    emit("9929;videostage|%d|%d|%d" % (stage, bar, status))
+    os.write(1, b"\n" * (height // 2))
+
+    style(P["accent"], None, "bold")
+    x = left
+    for index, (label, body) in enumerate((
+            ("Pausa", "videopause"), ("-5s", "videoseek|-60"),
+            ("+5s", "videoseek|60"), ("Modo", "graphtoggle"))):
+        offset(x)
+        emit("9908;%d;%s;%s" % (args.id + 10 + index, label, body))
+        x += len(label) + 5
+    reset_offset()
+    reset_style()
+    os.write(1, b"\n")
+
+    style(P["muted"], None, "dim")
+    offset(left)
+    hint = "pausa, seek y kitty↔unicode desde los botones"
+    if left + len(hint) > cols:
+        hint = "usa los botones de abajo"
+    emit("9934;%d;%s" % (args.id + 20, hint))
+    reset_style()
+    reset_offset()
+    emit("9929;video|0")
+    os.write(1, b"\n")
 
 
 if __name__ == "__main__":

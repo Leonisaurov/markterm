@@ -626,20 +626,35 @@ static VtCell rendered_cell(Vt* vt, int r, int c, uint64_t mark_mask,
         for (int i = VT_MAX_MARKS - 1; i >= 0; i--) {
             if ((image_mask & ((uint64_t)1 << i)) == 0) continue;
             VtMark* m = &vt->marks[i];
+            int gx = vt_image_cells_x(m), gy = vt_image_cells_y(m);
             int lr = r - m->row;
             int lc = c - m->x;
-            int rows = (m->image_h + 1) / 2;
-            if (lr < 0 || lr >= rows || lc < 0 || lc >= m->image_w) continue;
-            int py = lr * 2;
+            if (gx <= 0 || gy <= 0 || lr < 0 || lr >= gy || lc < 0 || lc >= gx)
+                continue;
+            int px = lc;
+            int py = lr * 2, py_bottom = py + 1;
+            if (m->image_cols > 0 || m->image_rows > 0) {
+                // VideoView decodifica con más píxeles que celdas: el
+                // respaldo unicode muestrea hacia abajo.
+                px = lc * m->image_w / gx;
+                py = (lr * 2) * m->image_h / (gy * 2);
+                py_bottom = (lr * 2 + 1) * m->image_h / (gy * 2);
+            }
+            if (px >= m->image_w) px = m->image_w - 1;
+            if (py >= m->image_h) py = m->image_h - 1;
             const uint8_t* top = m->image_pixels +
-                                 ((size_t)py * (size_t)m->image_w + (size_t)lc) * 3;
-            const uint8_t* bottom = top + (size_t)m->image_w * 3;
+                                 ((size_t)py * (size_t)m->image_w + (size_t)px) * 3;
             cell.cp = 0x2580;  // ▀: píxel superior en fg, inferior en bg
             cell.combining = 0;
             cell.attr = 0;
             memcpy(cell.fg, top, 3);
-            if (py + 1 < m->image_h) memcpy(cell.bg, bottom, 3);
-            else memcpy(cell.bg, top, 3);
+            if (py_bottom < m->image_h) {
+                const uint8_t* bottom = m->image_pixels +
+                    ((size_t)py_bottom * (size_t)m->image_w + (size_t)px) * 3;
+                memcpy(cell.bg, bottom, 3);
+            } else {
+                memcpy(cell.bg, top, 3);
+            }
             return cell;
         }
     }
@@ -691,7 +706,7 @@ const char* vt_render(Vt* vt) {
         if (top < 0) continue;
         m->row = top;
         if (m->kind == EL_IMAGE) {
-            int rows = (m->image_h + 1) / 2;
+            int rows = vt_image_cells_y(m);
             for (int r = top; r < top + rows && r < vt->rows; r++)
                 image_mask[r] |= (uint64_t)1 << i;
             continue;
@@ -884,7 +899,7 @@ char* vt_dump_json(Vt* vt) {
         if (top < 0) continue;
         m->row = top;
         if (m->kind == EL_IMAGE) {
-            int rows = (m->image_h + 1) / 2;
+            int rows = vt_image_cells_y(m);
             for (int r = top; r < top + rows && r < vt->rows; r++)
                 image_mask[r] |= (uint64_t)1 << i;
             continue;

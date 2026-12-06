@@ -21,7 +21,7 @@ int next_free_id(Vt* vt);
 
 /* From vt_elements.c */
 void set_mark(Vt* vt, const char* text);
-void set_separator(Vt* vt);
+void set_separator(Vt* vt, int id);
 VtMark* alloc_element(Vt* vt, int kind, int id);
 void set_element_text(VtMark* m, const char* text);
 VtMark* place_inline_element(Vt* vt, int kind, int id);
@@ -418,7 +418,11 @@ int toast_expiry(Vt* vt, int ticks) {
 void finish_osc(Vt* vt) {
     vt->osc[vt->olen] = '\0';
     if (strncmp(vt->osc, "9901;", 5) == 0) set_mark(vt, vt->osc + 5);
-    else if (strncmp(vt->osc, "9903", 4) == 0) set_separator(vt);
+    else if (strncmp(vt->osc, "9903", 4) == 0) {
+        // 9903[;<id>]: id opcional para poder cerrar el separador al relanzar.
+        int id = vt->osc[4] == ';' ? atoi(vt->osc + 5) : 0;
+        set_separator(vt, id);
+    }
     else if (strncmp(vt->osc, "9904;", 5) == 0) {
         int cps = atoi(vt->osc + 5);
         if (cps >= 1 && cps <= 60) vt->default_cps = cps;

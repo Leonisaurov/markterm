@@ -42,53 +42,92 @@ static void send_delete_image(unsigned int id, VtGraphicsSink sink, void* ctx) {
     if (n > 0) sink(cmd, (size_t)n, ctx);
 }
 
+// Reserva el buffer de salida del protocolo. Un frame de vídeo son decenas
+// de APC; reunirlas evita cientos de write() por frame. El buffer se reutiliza
+// entre frames: uno nuevo de ~350 KB por frame provoca page faults y cuesta
+// más que las propias escrituras.
+static bool graphics_reserve(Vt* vt, size_t need) {
+    if (vt->graphics_buf != NULL && vt->graphics_cap >= need) return true;
+    size_t cap = need < 4096 ? 4096 : need;
+    char* buf = realloc(vt->graphics_buf, cap);
+    if (buf == NULL) return false;
+    vt->graphics_buf = buf;
+    vt->graphics_cap = cap;
+    return true;
+}
+
 // Transmite la imagen completa. Cada trozo debe empezar en un límite de 4
-// caracteres del MISMO flujo base64 (kitty concatena lo decodificado), por eso
-// se codifica entero antes de trocear.
-static void send_image(const VtMark* m, unsigned int id,
+// caracteres del MISMO flujo base64 (kitty concatena lo decodificado). Como
+// GRAPHICS_CHUNK es múltiplo de 4, cada trozo equivale a 3/4 de su tamaño en
+// bytes: se codifica directamente en su hueco, sin buffer intermedio.
+static void send_image(Vt* vt, const VtMark* m, unsigned int id,
                        VtGraphicsSink sink, void* ctx) {
     size_t total = (size_t)m->image_w * (size_t)m->image_h * 3;
-    size_t cap = (total + 2) / 3 * 4;
-    char* enc = malloc(cap);
-    if (enc == NULL) return;
-    size_t enc_len = b64_encode(m->image_pixels, total, enc);
+    if (total == 0) return;
+    size_t enc_len = (total + 2) / 3 * 4;
+    size_t chunks = (enc_len + GRAPHICS_CHUNK - 1) / (size_t)GRAPHICS_CHUNK;
+    size_t need = enc_len + (chunks + 1) * 128 + 2;
+    if (!graphics_reserve(vt, need)) return;
+    char* out = vt->graphics_buf;
 
-    size_t off = 0;
+    size_t o = 0;
+    size_t off_chars = 0, off_bytes = 0;
     bool first = true;
-    while (off < enc_len) {
-        size_t n = enc_len - off;
-        if (n > GRAPHICS_CHUNK) n = (size_t)GRAPHICS_CHUNK;
-        bool more = off + n < enc_len;
+    while (off_chars < enc_len) {
+        size_t chars = enc_len - off_chars;
+        if (chars > GRAPHICS_CHUNK) chars = (size_t)GRAPHICS_CHUNK;
+        size_t bytes = chars / 4 * 3;
+        if (bytes > total - off_bytes) bytes = total - off_bytes;
+        bool more = off_chars + chars < enc_len;
 
         if (first) {
-            char head[96];
-            int h = snprintf(head, sizeof(head),
-                             "\x1b_Ga=t,f=24,s=%d,v=%d,i=%u,q=2",
-                             m->image_w, m->image_h, id);
-            if (h > 0) sink(head, (size_t)h, ctx);
             // Sin trozos posteriores no hace falta la clave m.
-            if (more) sink(",m=1", 4, ctx);
+            int h = snprintf(out + o, need - o,
+                             "\x1b_Ga=t,f=24,s=%d,v=%d,i=%u,q=2%s;",
+                             m->image_w, m->image_h, id, more ? ",m=1" : "");
+            if (h <= 0 || (size_t)h >= need - o) return;
+            o += (size_t)h;
         } else {
-            sink(more ? "m=1" : "m=0", 3, ctx);
+            // Cada trozo es una secuencia APC independiente: sin el prefijo
+            // ESC _ G el base64 se escribiría como texto en la pantalla, justo
+            // donde está el cursor. Los frames de vídeo pasan de un trozo, así
+            // que este caso es el habitual en VideoView.
+            memcpy(out + o, "\x1b_G", 3);
+            o += 3;
+            memcpy(out + o, more ? "m=1;" : "m=0;", 4);
+            o += 4;
         }
-        sink(";", 1, ctx);
-        sink(enc + off, n, ctx);
-        sink("\x1b\\", 2, ctx);
+        o += b64_encode(m->image_pixels + off_bytes, bytes, out + o);
+        memcpy(out + o, "\x1b\\", 2);
+        o += 2;
 
         first = false;
-        off += n;
+        off_chars += chars;
+        off_bytes += bytes;
     }
-    free(enc);
+    sink(out, o, ctx);
 }
 
 // Coloca (o recoloca) la imagen ya transmitida. Reenviar el mismo par i,p
-// reemplaza la colocación sin parpadeo.
+// reemplaza la colocación sin parpadeo. C=1 evita que kitty mueva el cursor
+// tras colocar: si lo moviera fuera de la pantalla haría scroll del host y
+// markterm perdería la correspondencia entre sus filas y las del terminal.
+// Cuando la imagen no cabe entera se recorta con el rectángulo fuente x/y/w/h
+// en vez de dejar que el terminal la desplace.
 static void send_placement(unsigned int id, unsigned int pid, int row, int col,
-                           int cols, int rows, VtGraphicsSink sink, void* ctx) {
-    char cmd[160];
-    int n = snprintf(cmd, sizeof(cmd),
-                     "\0337\033[%d;%dH\x1b_Ga=p,i=%u,p=%u,c=%d,r=%d,z=1,q=2\x1b\\"
-                     "\0338",
+                           int cols, int rows, int src_w, int src_h,
+                           VtGraphicsSink sink, void* ctx) {
+    char cmd[224];
+    int n;
+    if (src_w > 0 && src_h > 0)
+        n = snprintf(cmd, sizeof(cmd),
+                     "\0337\033[%d;%dH\x1b_Ga=p,i=%u,p=%u,c=%d,r=%d,z=1,q=2,"
+                     "C=1,x=0,y=0,w=%d,h=%d\x1b\\\0338",
+                     row + 1, col + 1, id, pid, cols, rows, src_w, src_h);
+    else
+        n = snprintf(cmd, sizeof(cmd),
+                     "\0337\033[%d;%dH\x1b_Ga=p,i=%u,p=%u,c=%d,r=%d,z=1,q=2,"
+                     "C=1\x1b\\\0338",
                      row + 1, col + 1, id, pid, cols, rows);
     if (n > 0) sink(cmd, (size_t)n, ctx);
 }
@@ -134,26 +173,55 @@ void vt_graphics_emit(Vt* vt, VtGraphicsSink sink, void* ctx) {
             continue;
         }
 
-        int cols = m->image_w;
-        int rows = (m->image_h + 1) / 2;
-
-        if (m->image_serial != s->serial) {
+        int full_cols = vt_image_cells_x(m);
+        int full_rows = vt_image_cells_y(m);
+        int cols = full_cols;
+        int rows = full_rows;
+        // El recorte es la parte que realmente cabe en la pantalla: nunca
+        // pedir una colocación que sobresalga por abajo ni por la derecha.
+        if (top + rows > vt->rows) rows = vt->rows - top;
+        if (m->x + cols > vt->cols) cols = vt->cols - m->x;
+        if (rows <= 0 || cols <= 0) {
             if (s->image_id != 0) {
                 send_delete_image(s->image_id, sink, ctx);
                 memset(s, 0, sizeof(*s));
             }
-            unsigned int id = vt->graphics_next_id++;
-            if (id == 0) id = vt->graphics_next_id++;
-            s->image_id = id;
-            s->placement_id = id;
+            continue;
+        }
+        int src_w = 0, src_h = 0;
+        if (cols != full_cols || rows != full_rows) {
+            // Píxeles que corresponden a cada celda, para recortar la fuente
+            // sin deformar la parte visible de la imagen.
+            int sx = m->image_cols > 0 ? m->image_w / m->image_cols : 1;
+            int sy = m->image_rows > 0 ? m->image_h / m->image_rows : 2;
+            if (sx < 1) sx = 1;
+            if (sy < 1) sy = 1;
+            src_w = cols * sx;
+            src_h = rows * sy;
+            if (src_w > m->image_w) src_w = m->image_w;
+            if (src_h > m->image_h) src_h = m->image_h;
+        }
+
+        if (m->image_serial != s->serial) {
+            // Reutilizar el id de este slot: retransmitir con el mismo id
+            // reemplaza la imagen y sus colocaciones de forma atómica, sin
+            // el hueco de un borrado y un id nuevo en cada frame.
+            unsigned int id = s->image_id;
+            if (id == 0) {
+                id = vt->graphics_next_id++;
+                if (id == 0) id = vt->graphics_next_id++;
+                s->image_id = id;
+                s->placement_id = id;
+            }
             s->serial = m->image_serial;
-            send_image(m, id, sink, ctx);
+            send_image(vt, m, id, sink, ctx);
+            s->placed = false;  // la retransmisión descarta la colocación
         }
 
         if (!s->placed || s->row != top || s->col != m->x ||
             s->cols != cols || s->rows != rows) {
             send_placement(s->image_id, s->placement_id, top, m->x, cols, rows,
-                           sink, ctx);
+                           src_w, src_h, sink, ctx);
             s->row = top;
             s->col = m->x;
             s->cols = cols;

@@ -3,8 +3,8 @@
 A terminal that stays faithful to VT/xterm behaviour but understands a
 **private OSC family** for registering inline elements: `<mark>`, links,
 progress bars, buttons, forms, tables, Unicode `<sparkline>`, truecolor `<image>`
-(with native kitty graphics when the host supports it) and an `<image>`-based
-VideoView, among others.
+(with native kitty graphics when the host supports it) and a VideoView that
+plays real MP4/video files through ffmpeg, among others.
 Elements are anchored to stable lines, survive scrollback, and never modify the
 underlying VT model. Scrollback (`Shift+PgUp`/`PgDn`) and normal terminal
 semantics are preserved; everything else is standard.
@@ -108,8 +108,7 @@ $ python3 scripts/markterm-table.py 5 'Nombre|Edad' 'Ana|30' 'Luis|40'
 $ python3 scripts/markterm-slider.py 6 Volumen 50 100
 $ python3 scripts/markterm-sparkline.py 7 CPU 12,30,24,55,70 100
 $ python3 scripts/markterm-image.py 8 foto.png 50
-$ python3 scripts/markterm-video.py 9 video.mp4 --cols 48 --rows 9 --fps 10
-$ python3 scripts/markterm-video.py --demo 9 --cols 48 --rows 9 --frames 60
+$ python3 scripts/markterm-video.py 9 video.mp4 --cols 48 --rows 9 --fps 12
 ```
 
 `$ python3 scripts/markterm-demo-http.py` (cliente HTTP no bloqueante, con
@@ -197,30 +196,36 @@ no aporta ventaja en kitty.
 ### VideoView
 
 `VideoView` no añade otro protocolo de gráficos: reutiliza `<image>` y cambia
-su frame. El reproductor vive en el motor. Un clip se registra como una
-secuencia de frames PPM (`<dir>/<prefijo>-0000.ppm`, `-0001.ppm`, …) y
-`vt_tick` avanza la posición a la velocidad del clip, recarga la imagen del
-stage y actualiza la barra de progreso y la línea de tiempo que se le
-indiquen. El reloj del bucle principal manda: si el render tarda, se saltan
-ticks en vez de reproducir a cámara lenta.
+su frame. Un clip es un **archivo de vídeo real** (mp4, mkv, webm…). El motor
+arranca `ffmpeg` como decodificador, lee frames RGB24 de su tubería cuando toca
+(`vt_tick`, 40 Hz) y los publica en el `<image>` del stage; `ffprobe` da la
+duración para la barra y la línea de tiempo. No hay frames pre-renderizados ni
+un proceso hijo reemitiendo la imagen: el script registra el clip y termina.
+El reloj del bucle principal manda: si el render tarda, se saltan ticks en vez
+de reproducir a cámara lenta.
 
 Como el estado está en markterm, los botones funcionan sin ningún proceso
-escuchando: pausa, seek, cambio de clip y `graphtoggle` (kitty/unicode) son
-acciones normales. El script solo genera los frames, registra los clips y
-puede terminar; la reproducción continúa. `scripts/markterm-demo-video.py`
-genera tres clips de 4 s (aurora, océano y desierto) y monta la interfaz;
-`scripts/markterm-video.py` reproduce un archivo real con ffmpeg o una
-animación sintética (`--demo`) reemitiendo `OSC 9937`. Con gráficos nativos
-cada frame se retransmite y recoloca una sola vez; el resto del tiempo no se
-reenvía nada.
+escuchando: pausa, seek (reinicia el decodificador con `-ss`), cambio de clip y
+`graphtoggle` (kitty/unicode) son acciones normales. Con kitty cada frame se
+transmite y recoloca una sola vez; en modo unicode se pinta con medios bloques
+`▀` y color verdadero. La línea de estado muestra el modo activo (`kitty` o
+`unicode`). El stage se decodifica al doble de resolución por eje que la
+rejilla de medios bloques: unicode muestrea esa imagen hacia abajo y kitty la
+coloca nativa en las mismas celdas, así que en kitty se ve más definida sin
+redecodificar al cambiar de modo. `scripts/markterm-demo-video.py` genera (o
+recibe) tres MP4 de 4 s y monta la interfaz; `scripts/markterm-video.py`
+reproduce cualquier archivo que ffmpeg entienda. Requiere `ffmpeg` y `ffprobe`
+en el `PATH`. Si lanzas el reproductor como comando envuelto
+(`./markterm python3 scripts/markterm-video.py ...`), la vista sigue viva
+después de que el script registre el clip: pulsa `q` para salir.
 
 Las acciones de un botón pueden encadenarse con `+` (un `+` literal se escribe
 `\+`) y crear otros elementos: `progress|<id>|<delta>`, `input|<id>|<prompt>`,
 `dialog|<id>|<prompt>`, `details|<id>|<summary>|<body>`, `link|<url>|<label>`,
 `progress|0|<delta>` (id 0 = última barra creada; permite varios toolbars),
-`mark|<texto>`, `hr`, `close|<id>`, `check|<id>`, `slider|<id>|<delta>`,
+`mark|<texto>`, `hr`, `hr|<id>`, `close|<id>`, `check|<id>`, `slider|<id>|<delta>`,
 `tab|<id>|<indice>`, `row|<id>|<indice>`, `select|<id>`,
-`imageload|<id>|<ruta>`, `videoset|<idx>|<dir>|<prefijo>|<frames>|<fps>`,
+`imageload|<id>|<ruta>`, `videoset|<idx>|<archivo>|<fps>|<cols>|<filas>`,
 `videostage|<id-image>|<id-barra>|<id-estado>`, `video|<idx>`,
 `videopause`, `videonext`, `videoprev`, `videoseek|<frames>` y
 `toast|<texto>|<ticks>`. markterm las ejecuta internamente, sin scripts
@@ -240,8 +245,8 @@ $ python3 scripts/markterm-demo-unfold.py            # botón crea details; el c
 $ python3 scripts/markterm-demo-app.py               # markterm Studio: app de dos columnas
 $ python3 scripts/markterm-demo-style.py             # Style Lab: paleta y estilos en vivo
 $ python3 scripts/markterm-demo-image.py             # ImageView: Aurora/Oceano con botones
-$ python3 scripts/markterm-demo-video.py            # VideoView: tres clips, pausa, seek y cambio de clip
-$ python3 scripts/markterm-video.py --demo 99 --cols 48 --rows 9 # VideoView sintético
+$ python3 scripts/markterm-demo-video.py            # VideoView: tres MP4, pausa, seek y cambio de clip
+$ python3 scripts/markterm-video.py 99 video.mp4 --cols 48 --rows 9 # un MP4 real
 ```
 
 **markterm Studio** (`markterm-demo-app.py`) es una app de dos columnas hecha
@@ -305,7 +310,7 @@ $ # clic en [ Subir ] tres veces -> barra al 30%
 ```
 ESC ] 9901 ; <text> BEL     register a <mark> on the current row
 ESC ] 9902 BEL              clear all marks and separators
-ESC ] 9903 BEL              draw a full-width white separator (<hr>) on this row
+ESC ] 9903[;<id>] BEL       draw a full-width white separator (<hr>) on this row
 ESC ] 9904 ; <cps> BEL      set default speed for new marks (1..60 cells/sec)
 ```
 

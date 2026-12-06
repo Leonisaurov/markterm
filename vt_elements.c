@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #include "vt_internal.h"
 
 #include <ctype.h>
@@ -26,6 +27,7 @@ void reply(Vt* vt, const char* data, size_t len);
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -120,7 +122,7 @@ VtMark* find_element(Vt* vt, int id) {
     return NULL;
 }
 
-void set_separator(Vt* vt) {
+void set_separator(Vt* vt, int id) {
     for (int i = 0; i < VT_MAX_MARKS; i++) {
         VtMark* m = &vt->marks[i];
         if (!m->active) {
@@ -129,6 +131,7 @@ void set_separator(Vt* vt) {
             m->row = vt->cy;
             m->line_id = vt->line_ids[vt->cy];
             m->kind = EL_HR;
+            m->id = id;
             inherit_style(m, &vt->reg_style);
             mark_dirty(vt, vt->cy);
             m->active = true;
@@ -170,7 +173,7 @@ static void image_dirty_rows(Vt* vt, const VtMark* m) {
     if (m->image_pixels == NULL || m->image_h <= 0) return;
     int top = element_top_row(vt, m);
     if (top < 0) return;
-    int rows = (m->image_h + 1) / 2;
+    int rows = vt_image_cells_y(m);
     for (int r = top; r < top + rows && r < vt->rows; r++) mark_dirty(vt, r);
 }
 
@@ -179,6 +182,8 @@ void image_release(VtMark* m) {
     m->image_pixels = NULL;
     m->image_w = 0;
     m->image_h = 0;
+    m->image_cols = 0;
+    m->image_rows = 0;
 }
 
 void image_release_dirty(Vt* vt, VtMark* m) {
@@ -265,6 +270,10 @@ bool image_load(Vt* vt, VtMark* m, const char* path) {
     m->image_pixels = pixels;
     m->image_w = width;
     m->image_h = height;
+    // Una imagen/carga normal mapea una columna por píxel y dos filas por
+    // celda; solo VideoView separa píxeles de celdas.
+    m->image_cols = 0;
+    m->image_rows = 0;
     m->image_serial++;
     image_dirty_rows(vt, m);
     return true;
@@ -499,14 +508,11 @@ static void badge_upsert(Vt* vt, int id, const char* text, const char* action) {
 }
 
 // ---------------------------------------------------------------------------
-// VideoView: un clip es una secuencia de frames PPM en disco. El reproductor
-// vive en el motor, así que vt_tick avanza los frames y las acciones de los
-// botones (pausa, seek, cambio de clip) funcionan sin un hijo escuchando.
+// VideoView real: un clip es un archivo de vídeo (mp4, mkv, webm...). El motor
+// arranca ffmpeg como decodificador, lee frames RGB24 de su tubería al ritmo
+// del clip y los publica en el <image> del stage. El script que registra el
+// clip termina: no queda ningún proceso escuchando ni hay que pulsar Ctrl-C.
 // ---------------------------------------------------------------------------
-
-static void video_frame_path(const VtVideo* clip, int pos, char* out, size_t cap) {
-    (void)snprintf(out, cap, "%s/%s-%04d.ppm", clip->dir, clip->prefix, pos);
-}
 
 static void video_set_text(Vt* vt, int id, const char* text) {
     if (id == 0) return;
@@ -523,27 +529,202 @@ static void video_time(char* out, size_t cap, int pos, int fps) {
                    (tenths / 10) % 60, tenths % 10);
 }
 
+static void video_name(const char* path, char* out, size_t cap) {
+    const char* base = path;
+    for (const char* p = path; *p != '\0'; p++)
+        if (*p == '/' || *p == '\\') base = p + 1;
+    size_t n = 0;
+    while (base[n] != '\0' && base[n] != '.' && n + 1 < cap) {
+        out[n] = (char)toupper((unsigned char)base[n]);
+        n++;
+    }
+    out[n] = '\0';
+}
+
+// Duración real del archivo -> total de frames del clip. Usa ffprobe (viene
+// con ffmpeg); si no está, frames queda en 0 y la barra se muestra vacía.
+static int video_probe_frames(const char* path, int fps) {
+    int fds[2];
+    if (pipe(fds) != 0) return 0;
+    pid_t pid = fork();
+    if (pid == 0) {
+        int null_in = open("/dev/null", O_RDONLY);
+        int null_err = open("/dev/null", O_WRONLY);
+        if (null_in >= 0) { dup2(null_in, STDIN_FILENO); close(null_in); }
+        if (null_err >= 0) { dup2(null_err, STDERR_FILENO); close(null_err); }
+        dup2(fds[1], STDOUT_FILENO);
+        close(fds[0]);
+        close(fds[1]);
+        execlp("ffprobe", "ffprobe", "-v", "error", "-show_entries",
+               "format=duration", "-of", "default=nw=1:nk=1", path,
+               (char*)NULL);
+        _exit(127);
+    }
+    close(fds[1]);
+    if (pid < 0) { close(fds[0]); return 0; }
+    char buf[64];
+    size_t n = 0;
+    for (;;) {
+        ssize_t got = read(fds[0], buf + n, sizeof(buf) - 1 - n);
+        if (got > 0) {
+            n += (size_t)got;
+            if (n >= sizeof(buf) - 1) break;
+            continue;
+        }
+        if (got < 0 && errno == EINTR) continue;
+        break;
+    }
+    buf[n] = '\0';
+    close(fds[0]);
+    int status = 0;
+    (void)waitpid(pid, &status, 0);
+    if (n == 0) return 0;
+    double seconds = strtod(buf, NULL);
+    if (seconds <= 0.0) return 0;
+    long frames = (long)(seconds * fps + 0.5);
+    if (frames < 1) frames = 1;
+    if (frames > 1000000L) frames = 1000000L;
+    return (int)frames;
+}
+
+static void video_stop_decoder(VtVideo* clip) {
+    if (clip == NULL) return;
+    if (clip->fd >= 0) { close(clip->fd); clip->fd = -1; }
+    if (clip->decoder > 0) {
+        kill((pid_t)clip->decoder, SIGKILL);
+        int status = 0;
+        (void)waitpid((pid_t)clip->decoder, &status, 0);
+        clip->decoder = 0;
+    }
+    clip->buf_len = 0;
+}
+
+static bool video_spawn_decoder(VtVideo* clip, int start_frame) {
+    video_stop_decoder(clip);
+    if (clip->width <= 0 || clip->height <= 0 || clip->fps <= 0 ||
+        clip->path[0] == '\0' || clip->frame_buf == NULL)
+        return false;
+
+    int fds[2];
+    if (pipe(fds) != 0) return false;
+    pid_t pid = fork();
+    if (pid == 0) {
+        dup2(fds[1], STDOUT_FILENO);
+        close(fds[0]);
+        close(fds[1]);
+        int null_in = open("/dev/null", O_RDONLY);
+        int null_err = open("/dev/null", O_WRONLY);
+        if (null_in >= 0) { dup2(null_in, STDIN_FILENO); close(null_in); }
+        if (null_err >= 0) { dup2(null_err, STDERR_FILENO); close(null_err); }
+
+        char fps[16];
+        char scale[192];
+        char seek[32];
+        (void)snprintf(fps, sizeof(fps), "%d", clip->fps);
+        (void)snprintf(scale, sizeof(scale),
+                       "scale=%d:%d:force_original_aspect_ratio=decrease,"
+                       "pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=black",
+                       clip->width, clip->height, clip->width, clip->height);
+
+        char* argv[24];
+        int a = 0;
+        argv[a++] = "ffmpeg";
+        argv[a++] = "-loglevel"; argv[a++] = "error";
+        argv[a++] = "-nostdin";
+        if (start_frame > 0) {
+            (void)snprintf(seek, sizeof(seek), "%.3f",
+                           (double)start_frame / (double)clip->fps);
+            argv[a++] = "-ss"; argv[a++] = seek;
+        }
+        argv[a++] = "-i"; argv[a++] = clip->path;
+        argv[a++] = "-an";
+        argv[a++] = "-vf"; argv[a++] = scale;
+        argv[a++] = "-r"; argv[a++] = fps;
+        argv[a++] = "-f"; argv[a++] = "rawvideo";
+        argv[a++] = "-pix_fmt"; argv[a++] = "rgb24";
+        argv[a++] = "pipe:1";
+        argv[a] = NULL;
+        execvp("ffmpeg", argv);
+        _exit(127);
+    }
+    close(fds[1]);
+    if (pid < 0) { close(fds[0]); return false; }
+    int flags = fcntl(fds[0], F_GETFL, 0);
+    if (flags >= 0) (void)fcntl(fds[0], F_SETFL, flags | O_NONBLOCK);
+    clip->decoder = (int)pid;
+    clip->fd = fds[0];
+    clip->buf_len = 0;
+    clip->failed = false;
+    return true;
+}
+
+static VtMark* video_stage_element(Vt* vt) {
+    if (vt->video_stage == 0) return NULL;
+    VtMark* m = find_element(vt, vt->video_stage);
+    if (m == NULL || m->kind != EL_IMAGE) return NULL;
+    return m;
+}
+
+// Crea (o redimensiona) el <image> que muestra los frames del clip activo.
+static VtMark* video_ensure_stage(Vt* vt) {
+    if (vt->video_stage == 0) return NULL;
+    if (vt->video_index < 0 || vt->video_index >= vt->video_count) return NULL;
+    VtVideo* clip = &vt->videos[vt->video_index];
+    if (clip->width <= 0 || clip->height <= 0) return NULL;
+
+    VtMark* m = find_element(vt, vt->video_stage);
+    if (m != NULL && m->kind != EL_IMAGE) {
+        mark_dirty_for_line(vt, m->line_id);
+        m->active = false;
+        m = NULL;
+    }
+    if (m == NULL) {
+        m = alloc_element(vt, EL_IMAGE, vt->video_stage);
+        if (m == NULL) return NULL;
+        set_element_text(m, "VideoView");
+    }
+    if (m->image_pixels == NULL || m->image_w != clip->width ||
+        m->image_h != clip->height || m->image_cols != clip->cols ||
+        m->image_rows != clip->rows) {
+        uint8_t* pixels = calloc((size_t)clip->width * (size_t)clip->height * 3, 1);
+        if (pixels == NULL) return NULL;
+        image_release_dirty(vt, m);
+        m->image_pixels = pixels;
+        m->image_w = clip->width;
+        m->image_h = clip->height;
+        m->image_cols = clip->cols;
+        m->image_rows = clip->rows;
+        m->image_serial++;
+        mark_dirty_for_line(vt, m->line_id);
+        vt->dirty = true;
+    }
+    return m;
+}
+
+static void video_start(Vt* vt) {
+    if (vt->video_count <= 0) return;
+    if (vt->video_index < 0 || vt->video_index >= vt->video_count) return;
+    VtVideo* clip = &vt->videos[vt->video_index];
+    for (int i = 0; i < vt->video_count; i++) {
+        if (i != vt->video_index) video_stop_decoder(&vt->videos[i]);
+    }
+    if (video_ensure_stage(vt) == NULL) return;
+    if (clip->decoder > 0 || clip->fd >= 0) return;
+    clip->failed = false;  // un start explícito reintenta tras un fallo
+    if (!video_spawn_decoder(clip, clip->pos)) clip->failed = true;
+}
+
 void video_refresh(Vt* vt) {
     if (vt->video_count <= 0) return;
     if (vt->video_index < 0 || vt->video_index >= vt->video_count) return;
     VtVideo* clip = &vt->videos[vt->video_index];
 
-    int width = 0;
-    if (vt->video_stage != 0) {
-        VtMark* stage = find_element(vt, vt->video_stage);
-        if (stage != NULL && stage->kind == EL_IMAGE) {
-            char path[VT_PATH_MAX + 64];
-            video_frame_path(clip, clip->pos, path, sizeof(path));
-            (void)image_load(vt, stage, path);
-            width = stage->image_w;
-        }
-    }
-
     if (vt->video_bar != 0) {
-        int cells = width > 0 ? width : 24;
+        // La barra se mide en celdas, no en los píxeles del frame.
+        int cells = clip->cols > 0 ? clip->cols : 24;
         if (cells > 96) cells = 96;
         int last = clip->frames > 1 ? clip->frames - 1 : 1;
-        int filled = clip->pos * cells / last;
+        int filled = clip->frames > 0 ? clip->pos * cells / last : 0;
         if (filled < 0) filled = 0;
         if (filled > cells) filled = cells;
         char bar[96 * 3 + 1];
@@ -562,32 +743,104 @@ void video_refresh(Vt* vt) {
         char now[24], total[24];
         video_time(now, sizeof(now), clip->pos, clip->fps);
         video_time(total, sizeof(total), clip->frames, clip->fps);
-        char name[VT_VIDEO_PREFIX_MAX];
-        size_t k = 0;
-        for (; clip->prefix[k] != '\0' && k + 1 < sizeof(name); k++)
-            name[k] = (char)toupper((unsigned char)clip->prefix[k]);
-        name[k] = '\0';
         char status[VT_MARK_TEXT];
-        (void)snprintf(status, sizeof(status), "%s  %s / %s  %d fps  %s",
-                       name, now, total, clip->fps,
-                       vt->graphics_mode == VT_GRAPHICS_KITTY ? "kitty"
-                                                              : "unicode");
+        if (clip->failed) {
+            (void)snprintf(status, sizeof(status),
+                           "%s  ffmpeg no pudo abrir el vídeo", clip->name);
+        } else {
+            (void)snprintf(status, sizeof(status),
+                           "%s  %s / %s  %d fps  %s%s", clip->name, now,
+                           clip->frames > 0 ? total : "--:--.-", clip->fps,
+                           vt->graphics_mode == VT_GRAPHICS_KITTY ? "kitty"
+                                                                  : "unicode",
+                           vt->video_paused ? "  PAUSA" : "");
+        }
         video_set_text(vt, vt->video_status, status);
     }
+}
+
+// Lee de la tubería hasta completar un frame. Devuelve true cuando publicó uno.
+static bool video_read_frame(Vt* vt) {
+    VtVideo* clip = &vt->videos[vt->video_index];
+    VtMark* stage = video_stage_element(vt);
+    if (stage == NULL || stage->image_pixels == NULL || clip->fd < 0) return false;
+    size_t need = (size_t)clip->width * (size_t)clip->height * 3;
+
+    while (clip->buf_len < need) {
+        ssize_t n = read(clip->fd, clip->frame_buf + clip->buf_len,
+                         need - clip->buf_len);
+        if (n > 0) {
+            clip->buf_len += (size_t)n;
+            continue;
+        }
+        if (n == 0) {
+            video_stop_decoder(clip);
+            if (!clip->decoded_any) {
+                // ffmpeg terminó sin entregar ni un frame: archivo inválido o
+                // decodificador ausente. No reintentar en cada tick.
+                clip->failed = true;
+                return false;
+            }
+            // Fin del archivo: repetir el clip desde el principio.
+            clip->pos = 0;
+            if (!video_spawn_decoder(clip, 0)) clip->failed = true;
+            return false;
+        }
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return false;
+        video_stop_decoder(clip);
+        clip->failed = true;
+        return false;
+    }
+
+    memcpy(stage->image_pixels, clip->frame_buf, need);
+    stage->image_serial++;
+    clip->decoded_any = true;
+    image_dirty_rows(vt, stage);
+    vt->dirty = true;
+    clip->buf_len = 0;
+    if (clip->frames > 0) clip->pos = (clip->pos + 1) % clip->frames;
+    else clip->pos++;
+    video_refresh(vt);
+    return true;
 }
 
 void video_tick(Vt* vt) {
     if (vt->video_count <= 0 || vt->video_paused) return;
     if (vt->video_index < 0 || vt->video_index >= vt->video_count) return;
     VtVideo* clip = &vt->videos[vt->video_index];
-    if (clip->frames <= 1 || clip->fps <= 0) return;
-    // 40 ticks por segundo: acumular fps evita que el clip corra a otra
-    // velocidad cuando el bucle principal despierta a intervalos distintos.
+    if (clip->fps <= 0 || clip->width <= 0 || clip->height <= 0) return;
+    if (video_stage_element(vt) == NULL) {
+        video_stop_decoder(clip);
+        return;
+    }
+    if (clip->failed) return;
+    if (clip->decoder <= 0 && clip->fd < 0) {
+        if (!video_spawn_decoder(clip, clip->pos)) clip->failed = true;
+    }
+    // 40 ticks por segundo: acumular fps mantiene el ritmo real aunque el
+    // render tarde. Si ffmpeg aún no entregó el frame, se reintenta al
+    // siguiente tick sin perder la fase.
     vt->video_accum += clip->fps;
-    if (vt->video_accum < 40) return;
-    vt->video_accum -= 40;
-    clip->pos = (clip->pos + 1) % clip->frames;
-    video_refresh(vt);
+    // Hasta 4 frames por tick: a 40 Hz eso cubre clips de 60 fps y permite
+    // ponerse al día tras un render lento sin reproducir a cámara lenta.
+    for (int guard = 0; guard < 4 && vt->video_accum >= 40; guard++) {
+        if (!video_read_frame(vt)) {
+            if (vt->video_accum > 39 + clip->fps) vt->video_accum = 39;
+            return;
+        }
+        vt->video_accum -= 40;
+    }
+    if (vt->video_accum < 0) vt->video_accum = 0;
+}
+
+void video_shutdown(Vt* vt) {
+    for (int i = 0; i < VT_MAX_VIDEOS; i++) {
+        video_stop_decoder(&vt->videos[i]);
+        free(vt->videos[i].frame_buf);
+        vt->videos[i].frame_buf = NULL;
+    }
+    vt->video_count = 0;
 }
 
 void run_single_action(Vt* vt, VtMark* action_mark, char* action) {
@@ -752,7 +1005,7 @@ void run_single_action(Vt* vt, VtMark* action_mark, char* action) {
             m->cps = vt->default_cps > 0 ? vt->default_cps : 8;
         }
     } else if (strcmp(f[0], "hr") == 0) {
-        place_inline_element(vt, EL_HR, 0);
+        place_inline_element(vt, EL_HR, n > 1 ? atoi(f[1]) : 0);
     } else if (strcmp(f[0], "check") == 0 && n > 1) {
         VtMark* m = find_element(vt, atoi(f[1]));
         if (m != NULL && m->kind == EL_CHECKBOX) {
@@ -925,18 +1178,43 @@ void run_single_action(Vt* vt, VtMark* action_mark, char* action) {
         }
         video_refresh(vt);
     } else if (strcmp(f[0], "videoset") == 0 && n > 5) {
-        // videoset|<indice>|<dir>|<prefijo>|<frames>|<fps>
+        // videoset|<indice>|<archivo>|<fps>|<columnas>|<filas>[|<nombre>]
+        // El archivo es un vídeo real (mp4, mkv, webm...); ffmpeg lo decodifica.
         int vi = atoi(f[1]);
         if (vi >= 0 && vi < VT_MAX_VIDEOS && f[2][0] != '\0') {
             VtVideo* clip = &vt->videos[vi];
+            video_stop_decoder(clip);
+            free(clip->frame_buf);
             memset(clip, 0, sizeof(*clip));
-            (void)snprintf(clip->dir, sizeof(clip->dir), "%s", f[2]);
-            (void)snprintf(clip->prefix, sizeof(clip->prefix), "%s", f[3]);
-            clip->frames = atoi(f[4]);
-            clip->fps = atoi(f[5]);
-            if (clip->frames < 1) clip->frames = 1;
+            clip->fd = -1;
+            (void)snprintf(clip->path, sizeof(clip->path), "%s", f[2]);
+            if (n > 6 && f[6][0] != '\0')
+                (void)snprintf(clip->name, sizeof(clip->name), "%s", f[6]);
+            else
+                video_name(f[2], clip->name, sizeof(clip->name));
+            clip->fps = atoi(f[3]);
             if (clip->fps < 1) clip->fps = 1;
             if (clip->fps > 60) clip->fps = 60;
+            int cols = atoi(f[4]);
+            int rows = atoi(f[5]);
+            if (cols < 1) cols = 1;
+            if (cols > VT_MAX_COLS / 2) cols = VT_MAX_COLS / 2;
+            if (rows < 1) rows = 1;
+            if (rows > VT_MAX_ROWS / 2) rows = VT_MAX_ROWS / 2;
+            clip->cols = cols;
+            clip->rows = rows;
+            // Doble de resolución por eje respecto a los medios bloques: el
+            // modo unicode muestrea hacia abajo y el modo kitty gana detalle
+            // sin que haya que redecodificar al cambiar de modo.
+            clip->width = cols * 2;
+            clip->height = rows * 4;
+            clip->frame_buf = malloc((size_t)clip->width *
+                                     (size_t)clip->height * 3);
+            if (clip->frame_buf == NULL) {
+                clip->failed = true;
+            } else {
+                clip->frames = video_probe_frames(clip->path, clip->fps);
+            }
             if (vi + 1 > vt->video_count) vt->video_count = vi + 1;
         }
     } else if (strcmp(f[0], "videostage") == 0 && n > 3) {
@@ -944,36 +1222,68 @@ void run_single_action(Vt* vt, VtMark* action_mark, char* action) {
         vt->video_stage = atoi(f[1]);
         vt->video_bar = atoi(f[2]);
         vt->video_status = atoi(f[3]);
+        // Montar un stage nuevo (relanzar el demo) arranca en reproducción:
+        // la pausa de la sesión anterior no debe quedarse pegada.
+        vt->video_paused = false;
+        // Montar el stage en la fila actual: si se relanza el demo sin
+        // cerrar el anterior, la imagen no debe quedarse anclada arriba.
+        VtMark* stage = find_element(vt, vt->video_stage);
+        if (stage != NULL && stage->kind == EL_IMAGE &&
+            (stage->line_id != vt->line_ids[vt->cy] || stage->x != vt->reg_x)) {
+            mark_dirty_for_line(vt, stage->line_id);
+            stage->line_id = vt->line_ids[vt->cy];
+            stage->x = vt->reg_x;
+            mark_dirty(vt, vt->cy);
+            vt->dirty = true;
+        }
+        video_start(vt);
         video_refresh(vt);
     } else if ((strcmp(f[0], "video") == 0 || strcmp(f[0], "videoshow") == 0) && n > 1) {
-        // video|<indice>: fija el clip activo y muestra su primer frame.
+        // video|<indice>: fija el clip activo y empieza a decodificarlo.
         int vi = atoi(f[1]);
         if (vi >= 0 && vi < vt->video_count) {
-            vt->video_index = vi;
-            vt->video_accum = 0;
+            if (vi != vt->video_index) {
+                video_stop_decoder(&vt->videos[vt->video_index]);
+                vt->video_index = vi;
+                vt->video_accum = 0;
+            }
+            video_start(vt);
             video_refresh(vt);
         }
     } else if (strcmp(f[0], "videopause") == 0) {
         // Alterna la pausa del clip activo.
         vt->video_paused = !vt->video_paused;
+        video_refresh(vt);
     } else if ((strcmp(f[0], "videonext") == 0 || strcmp(f[0], "videoprev") == 0) && n == 1) {
-        // Retroceder/Adelantar: cambian de clip y recargan el stage.
+        // Retroceder/Adelantar: cambian de clip y reinician el decodificador.
         if (vt->video_count > 0) {
+            video_stop_decoder(&vt->videos[vt->video_index]);
             if (strcmp(f[0], "videonext") == 0)
                 vt->video_index = (vt->video_index + 1) % vt->video_count;
             else
                 vt->video_index = (vt->video_index + vt->video_count - 1) % vt->video_count;
             vt->video_accum = 0;
+            video_start(vt);
             video_refresh(vt);
         }
     } else if (strcmp(f[0], "videoseek") == 0 && n > 1) {
         // videoseek|<frames>: salta dentro del clip activo (con vuelta).
         if (vt->video_count > 0) {
             VtVideo* clip = &vt->videos[vt->video_index];
-            int pos = (clip->pos + atoi(f[1])) % clip->frames;
-            if (pos < 0) pos += clip->frames;
+            int delta = atoi(f[1]);
+            int pos = clip->pos + delta;
+            if (clip->frames > 0) {
+                pos %= clip->frames;
+                if (pos < 0) pos += clip->frames;
+            } else if (pos < 0) {
+                pos = 0;
+            }
             clip->pos = pos;
             vt->video_accum = 0;
+            if (clip->fd >= 0 || clip->decoder > 0) {
+                video_stop_decoder(clip);
+            }
+            if (!video_spawn_decoder(clip, pos)) clip->failed = true;
             video_refresh(vt);
         }
     }
@@ -1604,7 +1914,7 @@ static int element_visual_width(const Vt* vt, const VtMark* m) {
         case EL_SPARKLINE:
             return sparkline_width(m);
         case EL_IMAGE:
-            return m->image_w;
+            return vt_image_cells_x(m);
         default:
             return 0;
     }
@@ -1620,9 +1930,9 @@ int vt_element_at(const Vt* vt, int row, int col) {
         if (!m->active || !group_visible(vt, m)) continue;
         if (m->kind == EL_IMAGE) {
             int top = element_top_row(vt, m);
-            int rows = (m->image_h + 1) / 2;
+            int rows = vt_image_cells_y(m);
             if (top < 0 || row < top || row >= top + rows) continue;
-            if (col >= m->x && col - m->x < m->image_w) return i;
+            if (col >= m->x && col - m->x < vt_image_cells_x(m)) return i;
             continue;
         }
         if (m->line_id != line_id) continue;

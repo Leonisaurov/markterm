@@ -264,6 +264,17 @@ static void test_separator(void) {
     assert(vt_mark_active(vt, 0));
     const char* frame = vt_render(vt);
     assert(strstr(frame, "\x1b[48;2;255;255;255m") != NULL);
+
+    // 9903 con id se puede cerrar; la acción hr también acepta id.
+    vt_feed(vt, "\x1b]9903;77\x07", strlen("\x1b]9903;77\x07"));
+    assert(find_element(vt, 77) != NULL);
+    run_action(vt, NULL, "close|77");
+    assert(find_element(vt, 77) == NULL);
+    run_action(vt, NULL, "hr|78");
+    assert(find_element(vt, 78) != NULL);
+    run_action(vt, NULL, "close|78");
+    assert(find_element(vt, 78) == NULL);
+
     vt_feed(vt, "\x1b]9902\x07", strlen("\x1b]9902\x07"));
     assert(!vt_mark_active(vt, 0));
     puts("separator OK");
@@ -1283,7 +1294,9 @@ static void test_image_element(void) {
 }
 
 typedef struct {
-    char data[16384];
+    /* Una imagen troceada llega ahora en un solo sink; el buffer debe caber
+     * varias emisiones acumuladas por el test. */
+    char data[65536];
     size_t len;
 } GraphicsCapture;
 
@@ -1338,15 +1351,15 @@ static void test_kitty_graphics(void) {
     assert(strstr(moved, "a=p,i=1,p=1,c=1,r=1") != NULL);
     assert(strstr(moved, "a=t") == NULL);
 
-    // Recargar invalida la imagen anterior y transmite con id nuevo.
+    // Recargar reemplaza la imagen en el mismo id (sin borrado ni id nuevo).
     const unsigned char blue[3] = {0, 0, 255};
     write_graphics_ppm(path, 1, 1, blue);
     vt_feed(vt, seq, strlen(seq));
     size_t before = cap.len;
     vt_graphics_emit(vt, capture_graphics, &cap);
     const char* reload = cap.data + before;
-    assert(strstr(reload, "a=d,d=i,i=1") != NULL);
-    assert(strstr(reload, "i=2,q=2") != NULL);
+    assert(strstr(reload, "a=d,d=i,i=1") == NULL);
+    assert(strstr(reload, "a=t,f=24,s=1,v=1,i=1,q=2") != NULL);
     assert(strstr(reload, "/wAA") == NULL);   // ya no es rojo
     assert(strstr(reload, "AAD/") != NULL);  // azul 00 00 ff
 
@@ -1361,19 +1374,31 @@ static void test_kitty_graphics(void) {
     const char* chunks = cap.data + before;
     assert(strstr(chunks, ",m=1") != NULL);
     assert(strstr(chunks, "m=0;") != NULL);
-    assert(strstr(chunks, "c=64,r=12") != NULL);  // 24 px = 12 filas
+    // Cada trozo (también los de continuación) es una APC propia: si le falta
+    // el prefijo ESC _ G, el base64 se escribe como texto sobre el cursor.
+    for (const char* p = chunks; (p = strstr(p, "m=")) != NULL; p += 2) {
+        bool in_apc = p[-1] == ',' ||
+                      (p[-1] == 'G' && p[-2] == '_' && p[-3] == '\x1b');
+        assert(in_apc);
+    }
+    assert(strstr(chunks, "\x1b_Gm=0;") != NULL);
+    // La imagen no cabe en 8x40 (x=3): se recorta a la pantalla en vez de
+    // pedir al terminal que haga scroll; C=1 impide que mueva el cursor.
+    assert(strstr(chunks, "c=37,r=8") != NULL);
+    assert(strstr(chunks, "w=37,h=16") != NULL);
+    assert(strstr(chunks, "C=1") != NULL);
 
     // Si el elemento desaparece se borra su imagen en el host.
     m->active = false;
     before = cap.len;
     vt_graphics_emit(vt, capture_graphics, &cap);
-    assert(strstr(cap.data + before, "a=d,d=i,i=3") != NULL);
+    assert(strstr(cap.data + before, "a=d,d=i,i=1") != NULL);
 
-    // clear borra lo transmitido y reinicia el estado.
+    // Volver a mostrarlo transmite una imagen nueva con id nuevo.
     m->active = true;
     before = cap.len;
     vt_graphics_emit(vt, capture_graphics, &cap);
-    assert(strstr(cap.data + before, "i=4,q=2") != NULL);
+    assert(strstr(cap.data + before, "i=2,q=2") != NULL);
 
     // Un repintado completo (CSI 2J) obliga a retransmitir la imagen.
     vt->force_redraw = true;
@@ -1381,11 +1406,11 @@ static void test_kitty_graphics(void) {
     before = cap.len;
     vt_graphics_emit(vt, capture_graphics, &cap);
     assert(strstr(cap.data + before, "a=t,f=24") != NULL);
-    assert(strstr(cap.data + before, "i=5,q=2") != NULL);
+    assert(strstr(cap.data + before, "i=3,q=2") != NULL);
 
     before = cap.len;
     vt_graphics_clear(vt, capture_graphics, &cap);
-    assert(strstr(cap.data + before, "a=d,d=i,i=5") != NULL);
+    assert(strstr(cap.data + before, "a=d,d=i,i=3") != NULL);
 
     // Con el protocolo apagado no se emite nada.
     cap.len = 0;
@@ -1419,96 +1444,95 @@ static void test_graphtoggle_action(void) {
     puts("graphtoggle action OK");
 }
 
-static void write_video_ppm(const char* path, int red) {
-    FILE* f = fopen(path, "wb");
-    assert(f != NULL);
-    assert(fputs("P6\n2 2\n255\n", f) >= 0);
-    unsigned char pixels[2 * 2 * 3];
-    for (int i = 0; i < 4; i++) {
-        pixels[i * 3] = (unsigned char)red;
-        pixels[i * 3 + 1] = 0;
-        pixels[i * 3 + 2] = 0;
-    }
-    assert(fwrite(pixels, 1, sizeof(pixels), f) == sizeof(pixels));
-    fclose(f);
-}
-
 static void test_video_playback(void) {
-    const char* clips[2] = {"markterm-video-a", "markterm-video-b"};
-    const int frames[2] = {4, 2};
-    char path[128];
-    for (int c = 0; c < 2; c++) {
-        for (int i = 0; i < frames[c]; i++) {
-            snprintf(path, sizeof(path), "/tmp/%s-%04d.ppm", clips[c], i);
-            write_video_ppm(path, 40 + c * 160 + i * 20);
-        }
-    }
-
-    Vt* vt = make_vt(8, 40);
-    // Stage de imagen y textos que el reproductor actualiza cada frame.
-    const char* image_seq = "\x1b]9937;90;Video;/tmp/markterm-video-a-0000.ppm\x07";
+    Vt* vt = make_vt(12, 40);
+    // Stage de imagen y textos que el reproductor actualiza.
     const char* text_seq = "\x1b]9934;91;\x07\x1b]9934;92;\x07";
-    vt_feed(vt, image_seq, strlen(image_seq));
     vt_feed(vt, text_seq, strlen(text_seq));
-    VtMark* stage = find_element(vt, 90);
     VtMark* bar = find_element(vt, 91);
     VtMark* status = find_element(vt, 92);
-    assert(stage != NULL && stage->kind == EL_IMAGE);
     assert(bar != NULL && status != NULL);
 
-    // Dos clips: el primero a 20 fps para avanzar cada 2 ticks.
-    run_action(vt, NULL, "videoset|0|/tmp|markterm-video-a|4|20");
-    run_action(vt, NULL, "videoset|1|/tmp|markterm-video-b|2|12");
+    // Las rutas no necesitan existir: el test comprueba el estado del
+    // reproductor y que videostage crea el <image> con las dimensiones dadas.
+    run_action(vt, NULL, "videoset|0|/tmp/nope-a.mp4|20|8|3|CLIP-A");
+    run_action(vt, NULL, "videoset|1|/tmp/nope-b.mp4|12|8|3|CLIP-B");
     assert(vt->video_count == 2);
+    assert(vt->videos[0].fps == 20);
+    assert(vt->videos[0].cols == 8 && vt->videos[0].rows == 3);
+    // Doble resolución por eje respecto a la rejilla de medios bloques.
+    assert(vt->videos[0].width == 16 && vt->videos[0].height == 12);
+    assert(strcmp(vt->videos[0].name, "CLIP-A") == 0);
+
     run_action(vt, NULL, "videostage|90|91|92");
+    VtMark* stage = find_element(vt, 90);
+    assert(stage != NULL && stage->kind == EL_IMAGE);
+    assert(stage->image_w == 16 && stage->image_h == 12);
+    assert(stage->image_cols == 8 && stage->image_rows == 3);
+    assert(stage->image_pixels != NULL);
     assert(vt->video_index == 0 && vt->videos[0].pos == 0);
-    assert(stage->image_pixels[0] == 40);
-    assert(strstr(status->text, "MARKTERM-VIDEO-A") != NULL);
+    assert(strstr(status->text, "CLIP-A") != NULL);
+    assert(strstr(status->text, "unicode") != NULL);
     assert(strstr(bar->text, "\xe2\x96\x91") != NULL);  // ░ al inicio
 
-    // vt_tick avanza el frame y recarga la imagen del stage.
-    vt_tick(vt);
-    assert(vt->videos[0].pos == 0);
-    vt_tick(vt);
-    assert(vt->videos[0].pos == 1);
-    assert(stage->image_pixels[0] == 60);
+    // Unicode muestrea la imagen 2x respecto a la rejilla: la celda (0,0)
+    // toma el píxel (0,0) arriba y el (2,0) abajo.
+    memset(stage->image_pixels, 0, (size_t)stage->image_w * stage->image_h * 3);
+    size_t stride = (size_t)stage->image_w * 3;
+    stage->image_pixels[0] = 255;               // (0,0) rojo
+    stage->image_pixels[2 * stride + 2] = 255;  // (2,0) azul
+    stage->image_serial++;
+    vt->force_redraw = true;
+    (void)vt_render(vt);
+    assert(vt->shadow[0][0].fg[0] == 255 && vt->shadow[0][0].fg[2] == 0);
+    assert(vt->shadow[0][0].bg[2] == 255 && vt->shadow[0][0].bg[0] == 0);
 
-    // En pausa el tiempo no avanza aunque pasen ticks.
+    // En kitty la imagen se coloca en celdas (8x3), no en píxeles.
+    vt->graphics_mode = VT_GRAPHICS_KITTY;
+    vt->force_redraw = true;
+    (void)vt_render(vt);
+    GraphicsCapture vcap = {0};
+    vt_graphics_emit(vt, capture_graphics, &vcap);
+    assert(strstr(vcap.data, "a=t,f=24,s=16,v=12,i=") != NULL);
+    assert(strstr(vcap.data, "c=8,r=3") != NULL);
+    vt->graphics_mode = VT_GRAPHICS_OFF;
+
+    // Pausa: no se leen frames ni se mueve la posición.
     run_action(vt, NULL, "videopause");
+    assert(vt->video_paused);
     for (int i = 0; i < 20; i++) vt_tick(vt);
-    assert(vt->videos[0].pos == 1);
+    assert(vt->videos[0].pos == 0);
+    assert(strstr(status->text, "PAUSA") != NULL);
     run_action(vt, NULL, "videopause");
+    assert(!vt->video_paused);
 
-    // Seek con vuelta al principio.
-    run_action(vt, NULL, "videoseek|2");
+    // Relanzar el demo monta un stage nuevo: arranca sin la pausa anterior.
+    run_action(vt, NULL, "videopause");
+    assert(vt->video_paused);
+    run_action(vt, NULL, "videostage|90|91|92");
+    assert(!vt->video_paused);
+    assert(strstr(status->text, "PAUSA") == NULL);
+
+    // Seek: fija la posición de inmediato (sin frames totales conocidos).
+    run_action(vt, NULL, "videoseek|3");
     assert(vt->videos[0].pos == 3);
-    assert(stage->image_pixels[0] == 100);
-    assert(strstr(bar->text, "\xe2\x96\x88") != NULL);  // █ al final
-    run_action(vt, NULL, "videoseek|5");
+    run_action(vt, NULL, "videoseek|-10");
     assert(vt->videos[0].pos == 0);
 
     // Cambio de clip con los botones de transporte.
     run_action(vt, NULL, "videonext");
-    assert(vt->video_index == 1 && vt->videos[1].pos == 0);
-    assert(stage->image_pixels[0] == 200);
+    assert(vt->video_index == 1);
     run_action(vt, NULL, "videoprev");
     assert(vt->video_index == 0);
     run_action(vt, NULL, "video|1");
-    assert(vt->video_index == 1 && stage->image_pixels[0] == 200);
+    assert(vt->video_index == 1);
 
     char* json = vt_dump_json(vt);
     assert(strstr(json, "\"count\":2") != NULL);
     assert(strstr(json, "\"index\":1") != NULL);
-    assert(strstr(json, "\"frames\":2") != NULL);
     free(json);
 
     vt_deinit(vt);
-    for (int c = 0; c < 2; c++) {
-        for (int i = 0; i < frames[c]; i++) {
-            snprintf(path, sizeof(path), "/tmp/%s-%04d.ppm", clips[c], i);
-            remove(path);
-        }
-    }
     puts("video playback OK");
 }
 

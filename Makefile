@@ -1,4 +1,6 @@
 CC ?= cc
+# libFuzzer solo existe en clang; `make fuzz` lo usa aunque CC sea gcc.
+FUZZ_CC ?= clang
 CFLAGS ?= -O2 -Wall -Wextra -std=c99
 STRICT_CFLAGS = -Wpedantic -Wformat=2 -Wshadow -Wconversion -Wstrict-prototypes -Wmissing-prototypes
 TI_DIR := vendor/terminal_interceptor
@@ -59,8 +61,11 @@ lint:
 	$(CC) $(CFLAGS) $(STRICT_CFLAGS) -Werror -I$(TI_DIR) -c vt_graphics.c -o /tmp/markterm_vt_graphics_lint.o
 	rm -f /tmp/markterm_*_lint.o
 
-fuzz: vt_core.o vt_parser.o vt_elements.o vt_render.o
-	$(CC) $(CFLAGS) -fsanitize=fuzzer,address,undefined -I. fuzz/fuzz_vt.c vt_core.o vt_parser.o vt_elements.o vt_render.o -o fuzz/fuzz_vt
+# Las fuentes se compilan dentro del target: reutilizar los .o de CC dejaba
+# el parser sin instrumentar y libFuzzer no veía casi nada del motor.
+FUZZ_SRCS = fuzz/fuzz_vt.c vt_core.c vt_parser.c vt_elements.c vt_render.c vt_graphics.c
+fuzz:
+	$(FUZZ_CC) $(CFLAGS) -g -fsanitize=fuzzer,address,undefined -I. $(FUZZ_SRCS) -o fuzz/fuzz_vt
 
 clean:
 	$(MAKE) -C $(TI_DIR) clean

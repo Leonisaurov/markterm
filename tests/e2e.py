@@ -356,6 +356,51 @@ class MarkTermTest(unittest.TestCase):
                 proc.wait()
             os.close(master)
 
+    def test_wrapped_command_quits_with_q(self):
+        # Sin shell a la que reenviar, q cierra la vista que queda viva.
+        master, proc = self.spawn(
+            ["sh", "-c", 'printf "\\033]9901;MARK\\007"']
+        )
+        out = bytearray()
+        try:
+            self.expect_text(master, out, "MARK", timeout=10)
+            os.write(master, b"q")
+            self.assertEqual(proc.wait(timeout=5), 0)
+            out.extend(self.drain(master, 0.3))
+            self.assertIn(b"\x1b[?1049l\x1b[0m\x1b[u\x1b[?25h", bytes(out))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
+    def test_wrapped_edittext_keeps_q_as_text(self):
+        # Con el comando envuelto terminado, q solo cierra si no lo consume un
+        # elemento: dentro de un edittext es texto normal.
+        master, proc = self.spawn(
+            ["sh", "-c", 'printf "\\033]9931;1;Nombre;;\\007"; '
+                        'sleep 0.2']
+        )
+        out = bytearray()
+        try:
+            rows = self.expect_text(master, out, "Nombre:", timeout=10)
+            row = next(i for i, r in enumerate(rows) if "Nombre:" in r) + 1
+            col = rows[row - 1].find("Nombre:") + 1
+            os.write(master, b"\x1b[<0;%d;%dM" % (col, row))
+            out.extend(self.drain(master, 0.3))
+            os.write(master, b"q")
+            out.extend(self.drain(master, 0.4))
+            self.assertIsNone(proc.poll(), "q cerró markterm con el edit activo")
+            self.assertTrue(any("Nombre: q" in r
+                                for r in reconstruct(bytes(out))))
+            os.write(master, b"\x03")
+            self.assertEqual(proc.wait(timeout=5), 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
     def test_demo_shows_mark_and_separator(self):
         master, proc = self.spawn(
             ["--demo", "sh", "-c", "sleep 0.3"]
@@ -1318,26 +1363,44 @@ class MarkTermTest(unittest.TestCase):
                 pass
 
     def test_video_demo_animates(self):
-        master, proc = self.spawn([], events=False)
-        out = bytearray()
-        try:
-            self.drain(master, 0.8)
-            os.write(master, b"python3 scripts/markterm-video.py --demo 99 "
-                             b"--cols 24 --rows 4 --fps 12 --frames 3\n")
-            self.expect(
-                master, out,
-                lambda rs: any("VideoView" in r for r in rs)
-                and any("▀" in r for r in rs),
-                "VideoView animado", timeout=20)
-            screen = "\n".join(reconstruct(bytes(out)))
-            self.assertIn("▀", screen)
-            self.assertIn("VideoView", screen)
-            self.assertNotIn("Traceback", screen)
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
-            os.close(master)
+        import shutil
+        import tempfile
+        if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+            self.skipTest("ffmpeg/ffprobe no disponible")
+        with tempfile.TemporaryDirectory(prefix="markterm-clip-") as tmp:
+            clip = pathlib.Path(tmp) / "clip.mp4"
+            subprocess.run(
+                ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi",
+                 "-i", "testsrc2=s=96x48:r=12", "-t", "2", "-r", "12",
+                 "-an", "-c:v", "mpeg4", "-q:v", "4", "-pix_fmt",
+                 "yuv420p", str(clip)],
+                check=True, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL)
+            master, proc = self.spawn([], events=False)
+            out = bytearray()
+            try:
+                self.drain(master, 0.8)
+                os.write(master, b"python3 scripts/markterm-video.py 99 "
+                                 + str(clip).encode()
+                                 + b" --cols 24 --rows 4 --fps 12\n")
+                self.expect(
+                    master, out,
+                    lambda rs: any("CLIP" in r for r in rs)
+                    and any("\u2580" in r for r in rs),
+                    "VideoView con un MP4 real", timeout=20)
+                # El script ya terminó: la shell vuelve a responder sin Ctrl-C.
+                os.write(master, b"echo VIDEO_DONE\n")
+                self.expect_text(master, out, "VIDEO_DONE", timeout=10)
+                screen = "\n".join(reconstruct(bytes(out)))
+                self.assertIn("\u2580", screen)
+                self.assertIn("Pausa", screen)
+                self.assertNotIn("Traceback", screen)
+                self.assertNotIn("Ctrl-C", screen)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                os.close(master)
 
     def test_keyboard_focus_navigates_and_activates(self):
         master, proc = self.spawn([], events=False)

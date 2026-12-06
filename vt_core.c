@@ -232,9 +232,13 @@ void reset_state(Vt* vt) {
 void vt_init(Vt* vt, int rows, int cols) {
     char* render_buf = vt->render_buf;
     size_t render_cap = vt->render_cap;
+    char* graphics_buf = vt->graphics_buf;
+    size_t graphics_cap = vt->graphics_cap;
     memset(vt, 0, sizeof(*vt));
     vt->render_buf = render_buf;
     vt->render_cap = render_cap;
+    vt->graphics_buf = graphics_buf;
+    vt->graphics_cap = graphics_cap;
     vt->render_len = 0;
     if (vt->render_buf != NULL) vt->render_buf[0] = '\0';
     vt->rows = rows > 0 && rows <= VT_MAX_ROWS ? rows : 24;
@@ -258,6 +262,7 @@ void vt_init(Vt* vt, int rows, int cols) {
     vt->focus_mode = false;
     vt->spawn_count = 0;
     for (int i = 0; i < VT_MAX_SPAWN_FDS; i++) vt->spawn_fds[i] = -1;
+    for (int i = 0; i < VT_MAX_VIDEOS; i++) vt->videos[i].fd = -1;
     for (int r = 0; r < VT_MAX_ROWS; r++) {
         for (int c = 0; c < VT_MAX_COLS; c++) clear_cell(&vt->cells[r][c]);
     }
@@ -271,6 +276,7 @@ void vt_init(Vt* vt, int rows, int cols) {
 
 void vt_deinit(Vt* vt) {
     if (vt == NULL) return;
+    video_shutdown(vt);
     for (int i = 0; i < vt->spawn_count; i++) {
         if (vt->spawn_fds[i] >= 0) { close(vt->spawn_fds[i]); vt->spawn_fds[i] = -1; }
     }
@@ -283,6 +289,9 @@ void vt_deinit(Vt* vt) {
     vt->render_buf = NULL;
     vt->render_len = 0;
     vt->render_cap = 0;
+    free(vt->graphics_buf);
+    vt->graphics_buf = NULL;
+    vt->graphics_cap = 0;
 }
 
 void vt_resize(Vt* vt, int rows, int cols) {

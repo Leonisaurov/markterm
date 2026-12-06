@@ -50,7 +50,7 @@ int sparkline_level(int value, int max);
 void sparkline_set(VtMark* m, const char* values, int max);
 bool sparkline_push(VtMark* m, int value);
 void sparkline_suffix(const VtMark* m, char* out, size_t cap);
-void set_separator(Vt* vt);
+void set_separator(Vt* vt, int id);
 bool image_load(Vt* vt, VtMark* m, const char* path);
 void image_release(VtMark* m);
 void image_release_dirty(Vt* vt, VtMark* m);
@@ -63,6 +63,7 @@ void run_single_action(Vt* vt, VtMark* action_mark, char* action);
 void run_action(Vt* vt, VtMark* m, const char* action);
 void video_tick(Vt* vt);
 void video_refresh(Vt* vt);
+void video_shutdown(Vt* vt);
 
 void blank_cell(Vt* vt, VtCell* cell);
 void reset_attributes(Vt* vt);
