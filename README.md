@@ -215,9 +215,11 @@ coloca nativa en las mismas celdas, así que en kitty se ve más definida sin
 redecodificar al cambiar de modo. `scripts/markterm-demo-video.py` genera (o
 recibe) tres MP4 de 4 s y monta la interfaz; `scripts/markterm-video.py`
 reproduce cualquier archivo que ffmpeg entienda. Requiere `ffmpeg` y `ffprobe`
-en el `PATH`. Si lanzas el reproductor como comando envuelto
-(`./markterm python3 scripts/markterm-video.py ...`), la vista sigue viva
-después de que el script registre el clip: pulsa `q` para salir.
+en el `PATH`. El uso normal es ejecutarlos **dentro** de markterm: el script
+termina y el prompt sigue disponible debajo del vídeo. Si los lanzas como
+comando envuelto (`./markterm python3 scripts/markterm-demo-video.py ...`), no
+hay shell debajo y la vista sigue viva después de que el script registre el
+clip: pulsa `q` para salir.
 
 Las acciones de un botón pueden encadenarse con `+` (un `+` literal se escribe
 `\+`) y crear otros elementos: `progress|<id>|<delta>`, `input|<id>|<prompt>`,

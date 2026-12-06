@@ -1,8 +1,15 @@
 #!/usr/bin/env python3
 """VideoView: tres vídeos reales que se reproducen dentro de markterm.
 
-  ./markterm python3 scripts/markterm-demo-video.py
-  ./markterm python3 scripts/markterm-demo-video.py clip1.mp4 clip2.mp4 clip3.mp4
+Uso normal: el script termina y el prompt sigue disponible debajo del vídeo.
+
+  ./markterm
+  $ python3 scripts/markterm-demo-video.py [clip1.mp4 clip2.mp4 clip3.mp4]
+
+También se puede lanzar como comando envuelto; en ese caso no hay shell
+debajo y la vista queda viva hasta pulsar q (no Ctrl-C).
+
+  ./markterm python3 scripts/markterm-demo-video.py [clips...]
 
 El script genera tres clips MP4 con ffmpeg (o usa los que le pases), registra
 los clips en el motor y termina. markterm decodifica y reproduce; la pausa,
@@ -187,7 +194,8 @@ def main():
 
     style(P["muted"], None, "dim")
     offset(left)
-    hint = "clic en un botón; las flechas y Enter también funcionan con F6"
+    # Sin ';': es el separador de campos del OSC 9934 y cortaría la etiqueta.
+    hint = "clic en un botón · las flechas y Enter también funcionan con F6"
     if left + len(hint) > cols:
         hint = "clic o F6 + flechas/Enter"
     emit("9934;%d;%s" % (HINT_ID, hint))

@@ -1322,6 +1322,10 @@ class MarkTermTest(unittest.TestCase):
                 <= {e["text"] for e in s["elements"] if e["kind"] == "button"},
                 "el VideoView con sus controles", timeout=20)
 
+            # La etiqueta completa sobrevive al OSC (un ';' la cortaría).
+            self.assertIn("funcionan con F6",
+                          "\n".join(reconstruct(bytes(out))))
+
             # El clip avanza solo: el motor empuja frames desde vt_tick.
             before = first["video"]["pos"]
             time.sleep(0.5)
@@ -1352,6 +1356,11 @@ class MarkTermTest(unittest.TestCase):
                              "el clip DUNE")
             click(state, "<<")
             wait_for(lambda s: s["video"]["index"] == 1, "volver a OCEAN")
+
+            # El demo vive dentro de markterm: el prompt sigue debajo y la
+            # shell acepta comandos mientras el vídeo se reproduce.
+            os.write(master, b"echo REPL_OK\n")
+            self.expect_text(master, out, "REPL_OK", timeout=10)
         finally:
             if proc.poll() is None:
                 proc.kill()
