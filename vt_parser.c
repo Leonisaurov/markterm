@@ -127,8 +127,10 @@ static void csi(Vt* vt, const char* params, char final) {
         case 'J':
             if (p[0] == 2 || p[0] == 3) {
                 erase(vt, 0, vt->rows - 1, 0, vt->cols - 1);
-                clear_marks(vt);  // <mark> is part of the current screen
-                if (p[0] == 3) {
+                // Un clear de una app en pantalla alternativa no toca los
+                // elementos de la pantalla principal.
+                if (!vt->in_alt) clear_marks(vt);
+                if (p[0] == 3 && !vt->in_alt) {
                     vt->hist_count = 0;
                     vt->hist_head = 0;
                     vt->view = 0;
@@ -143,7 +145,7 @@ static void csi(Vt* vt, const char* params, char final) {
         case 'K':
             if (p[0] == 2) {
                 erase(vt, vt->cy, vt->cy, 0, vt->cols - 1);
-                clear_marks_on_row(vt, vt->cy);
+                if (!vt->in_alt) clear_marks_on_row(vt, vt->cy);
             }
             else if (p[0] == 1) erase(vt, vt->cy, vt->cy, 0, vt->cx);
             else erase(vt, vt->cy, vt->cy, vt->cx, vt->cols - 1);
@@ -205,6 +207,9 @@ static void csi(Vt* vt, const char* params, char final) {
             vt->saved_origin = vt->origin;
             break;
         case 'u':
+            // CSI u restaura cursor; CSI ? u es la consulta del protocolo de
+            // teclado de kitty (la envía fish al arrancar) y no debe moverlo.
+            if (private_mode) break;
             vt->cx = vt->saved_x;
             vt->cy = vt->saved_y;
             vt->attr = vt->saved_cell.attr;
@@ -239,14 +244,23 @@ static void csi(Vt* vt, const char* params, char final) {
                                 vt->hist_count = 0;
                                 vt->hist_head = 0;
                                 vt->view = 0;
-                                reset_lines(vt);
+                                // La pantalla principal (y sus elementos) se
+                                // conserva: al salir se restauran sus anclas.
+                                memcpy(vt->alt_saved_ids, vt->line_ids,
+                                       sizeof(vt->line_ids));
+                                // Ids nuevos para el alt: así un elemento
+                                // creado dentro de una app no colisiona con
+                                // las anclas que se restauran al salir.
+                                for (int r = 0; r < vt->rows; r++)
+                                    vt->line_ids[r] = vt->next_line_id++;
                             } else {
                                 vt->cx = vt->alt_x;
                                 vt->cy = vt->alt_y;
                                 vt->view = 0;
+                                memcpy(vt->line_ids, vt->alt_saved_ids,
+                                       sizeof(vt->line_ids));
                             }
                             vt->in_alt = set;
-                            clear_marks(vt);
                             vt->dirty = true;
                             vt->force_redraw = true;
                             memset(vt->alt, 0, sizeof(vt->alt));

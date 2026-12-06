@@ -178,6 +178,9 @@ void merge_style(VtStyle* dst, const VtStyle* src) {
 }
 
 bool group_visible(const Vt* vt, const VtMark* m) {
+    // Los elementos pertenecen a la pantalla principal: mientras una app
+    // ocupa la pantalla alternativa quedan ocultos, pero no se destruyen.
+    if (vt->in_alt) return false;
     return m->group == 0 || m->group == vt->active_group;
 }
 

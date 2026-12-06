@@ -104,6 +104,9 @@ bool in_modal(Vt* vt, int r, int c) {
 }
 
 bool in_toast(Vt* vt, int r, int c) {
+    // Sin toast activo toast_id es 0; find_element(0) devolvería un elemento
+    // normal con id 0 (un <mark>), no la notificación.
+    if (vt->toast_id <= 0) return false;
     VtMark* m = find_element(vt, vt->toast_id);
     if (m == NULL || !m->active || vt->ticks > m->expiry) return false;
     int w = (int)strlen(m->text) + 4;
@@ -236,6 +239,9 @@ static void build_modal(Vt* vt) {
 // Notificación flotante abajo a la derecha: caja pequeña que caduca sola.
 static void build_toast(Vt* vt) {
     vt->toast_h = 0;
+    // Los toast llevan id automático (> 0); el 0 es "no hay toast" y no debe
+    // resolver al <mark> con id 0, o se pinta una caja fantasma.
+    if (vt->toast_id <= 0) return;
     VtMark* m = find_element(vt, vt->toast_id);
     if (m == NULL || !m->active || vt->ticks > m->expiry) return;
     int w = (int)strlen(m->text) + 4;

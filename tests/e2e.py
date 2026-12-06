@@ -260,7 +260,9 @@ class MarkTermTest(unittest.TestCase):
         self.assertGreater(styled, 10)
 
     def test_style_demo_colours_elements(self):
-        state = self.spawn_dump("markterm-demo-style.py")
+        # Con filas de sobra: el prompt de la shell de respaldo no empuja el
+        # demo fuera del viewport y se comprueban los colores del propio demo.
+        state = self.spawn_dump("markterm-demo-style.py", rows=30)
         if state is None:
             self.skipTest("dump-state no disponible en este entorno")
         kinds = {e["kind"] for e in state["elements"]}
@@ -356,15 +358,21 @@ class MarkTermTest(unittest.TestCase):
                 proc.wait()
             os.close(master)
 
-    def test_wrapped_command_quits_with_q(self):
-        # Sin shell a la que reenviar, q cierra la vista que queda viva.
+    def test_wrapped_command_leaves_a_usable_shell(self):
+        # Tras un comando envuelto que deja elementos, markterm abre una shell
+        # en el mismo PTY: la vista no queda congelada esperando a q.
         master, proc = self.spawn(
             ["sh", "-c", 'printf "\\033]9901;MARK\\007"']
         )
         out = bytearray()
         try:
             self.expect_text(master, out, "MARK", timeout=10)
-            os.write(master, b"q")
+            os.write(master, b"echo SHELL_UNDER_MARKS\n")
+            rows = self.expect_text(master, out, "SHELL_UNDER_MARKS", count=2,
+                                    timeout=10)
+            self.assertIn("MARK", "\n".join(rows))
+            self.assertIsNone(proc.poll(), "la shell de respaldo ya terminó")
+            os.write(master, b"exit\n")
             self.assertEqual(proc.wait(timeout=5), 0)
             out.extend(self.drain(master, 0.3))
             self.assertIn(b"\x1b[?1049l\x1b[0m\x1b[u\x1b[?25h", bytes(out))
@@ -374,9 +382,21 @@ class MarkTermTest(unittest.TestCase):
                 proc.wait()
             os.close(master)
 
+    def test_wrapped_command_without_elements_exits(self):
+        # Sin elementos no hace falta shell: markterm sale con el comando.
+        master, proc = self.spawn(["sh", "-c", 'printf "limpio"'])
+        try:
+            self.drain(master, 0.5)
+            self.assertEqual(proc.wait(timeout=5), 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
     def test_wrapped_edittext_keeps_q_as_text(self):
-        # Con el comando envuelto terminado, q solo cierra si no lo consume un
-        # elemento: dentro de un edittext es texto normal.
+        # Con la shell de respaldo abierta, q dentro de un edittext es texto
+        # normal del campo; Ctrl+C sigue siendo la salida de markterm.
         master, proc = self.spawn(
             ["sh", "-c", 'printf "\\033]9931;1;Nombre;;\\007"; '
                         'sleep 0.2']

@@ -1,4 +1,4 @@
-#define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700  /* ptsname() al reabrir el slave para la shell */
 
 #include "pty.h"
 #include "vt.h"
@@ -425,6 +425,35 @@ static void write_state(const char* path, Vt* v) {
     free(json);
 }
 
+/* Un comando envuelto que deja elementos vivos deja el PTY sin slave: el
+   master sigue abierto, así que se reabre el slave para lanzar una shell y
+   que la sesión no quede congelada esperando a que el usuario salga. Devuelve
+   el pid de la shell o -1 si no se pudo reabrir. */
+static pid_t spawn_fallback_shell(ti_pty* pty, const struct termios* termios,
+                                  const struct winsize* win) {
+    if (pty == NULL || pty->master == -1) return -1;
+    const char* slave_name = ptsname(pty->master);
+    if (slave_name == NULL) return -1;
+    int slave = open(slave_name, O_RDWR | O_NOCTTY | O_CLOEXEC);
+    if (slave == -1) return -1;
+    if (termios != NULL) (void)tcsetattr(slave, TCSANOW, termios);
+    if (win != NULL) (void)ioctl(slave, TIOCSWINSZ, win);
+    pty->slave = slave;
+
+    char* shell = getenv("SHELL");
+    if (shell == NULL || shell[0] == '\0') shell = "/bin/sh";
+    char* cmd[3] = {shell, NULL, NULL};
+    if (strcmp(shell, "/bin/bash") == 0 || strcmp(shell, "bash") == 0) {
+        cmd[1] = "-l";
+    }
+    if (ti_pty_spawn(pty, cmd) == -1) {
+        close(slave);
+        pty->slave = -1;
+        return -1;
+    }
+    return pty->child;
+}
+
 // El portapapeles puede originarse en salida del hijo o en un clic sobre un
 // enlace; por eso se vacía una vez por iteración, después de ambas entradas.
 static void flush_clipboard(Vt* v) {
@@ -452,7 +481,8 @@ int main(int argc, char** argv) {
                    "Opciones: -V/--version, -h/--help, --demo, --dump-state PATH\n"
                    "MARKTERM_GRAPHICS=kitty|off fuerza/desactiva imágenes nativas.\n"
                    "F6: foco de teclado (flechas/Tab, Enter activa).\n"
-                   "q: salir cuando el comando envuelto ya terminó.\n"
+                   "Si COMANDO termina y deja elementos, se abre una shell\n"
+                   "debajo; Ctrl+C sale en cualquier momento.\n"
                    "SIGUSR1 vuelca el estado a PATH sin salir.\n");
             return 0;
         }
@@ -571,6 +601,9 @@ int main(int argc, char** argv) {
     Input input = {0};
     bool child_gone = false;
     int status = 0;
+    // Estado del comando envuelto: la shell de respaldo lo reemplaza en
+    // pty.child, pero markterm debe salir con el código del comando.
+    int wrapped_status = -1;
     // 40 ticks por segundo: el reloj manda, para que una animación o un
     // VideoView corran a su velocidad real aunque el render tarde más.
     long long next_tick = monotonic_ms() + 25;
@@ -706,9 +739,19 @@ int main(int argc, char** argv) {
             if (reaped == pty.child) {
                 pty.child = -1;
                 if (wrapped_command && vt_has_active_marks(&vt)) {
-                    // A one-shot script may leave HTML-like elements behind;
-                    // keep them alive until Ctrl+C.
-                    child_gone = true;
+                    // Un script de un tiro puede dejar elementos vivos. En vez
+                    // de congelar la vista hasta Ctrl+C, se lanza una shell en
+                    // el mismo PTY para seguir trabajando debajo.
+                    if (wrapped_status < 0) wrapped_status = status;
+                    if (spawn_fallback_shell(&pty, &saved, &win) > 0) {
+                        wrapped_command = false;
+                        child_gone = false;
+                        // Enter vacío: el eco deja la línea limpia antes del
+                        // prompt de la shell nueva.
+                        (void)ti_write_all(pty.master, "\n", 1);
+                    } else {
+                        child_gone = true;
+                    }
                 } else {
                     // The interactive shell exited: leave markterm with it.
                     break;
@@ -730,5 +773,6 @@ int main(int argc, char** argv) {
     restore_host_terminal(have_term, flags, &saved);
     vt_deinit(&vt);
     active_master_fd = -1;
+    if (wrapped_status >= 0) status = wrapped_status;
     return WIFEXITED(status) ? WEXITSTATUS(status) : 0;
 }

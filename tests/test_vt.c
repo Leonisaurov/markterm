@@ -95,6 +95,29 @@ static void test_alt_screen_and_modes(void) {
     assert(vt_cell_attr(vt, 0, 0) & VT_ATTR_DEF_FG);
     vt_feed(vt, "\x1b[?1049l", 8);
     assert(vt_cell(vt, 0, 0) == 'n');
+    // Un ciclo de pantalla alternativa (vim, o la sonda de arranque de fish)
+    // oculta los elementos pero no los destruye: al volver reaparecen.
+    Vt* alt = make_vt(5, 20);
+    vt_feed(alt, "\x1b]9901;SURVIVE\x07", 15);
+    alt->force_redraw = true;
+    const char* alt_frame = vt_render(alt);
+    assert(strstr(alt_frame, "SURVIVE") != NULL);
+    vt_feed(alt, "\x1b[?1049h\x1b[2JAPP", 15);
+    alt->force_redraw = true;
+    alt_frame = vt_render(alt);
+    assert(strstr(alt_frame, "SURVIVE") == NULL);
+    vt_feed(alt, "\x1b[?1049l", 8);
+    alt->force_redraw = true;
+    alt_frame = vt_render(alt);
+    assert(strstr(alt_frame, "SURVIVE") != NULL);
+
+    // La consulta del protocolo de teclado de kitty (CSI ? u), que fish envía
+    // al arrancar, no es un restore-cursor.
+    Vt* kb = make_vt(5, 20);
+    vt_feed(kb, "abc", 3);
+    vt_feed(kb, "\x1b[?u", 4);
+    assert(vt_cursor_x(kb) == 3 && vt_cursor_y(kb) == 0);
+
     vt_feed(vt, "\x1b[?2004h", 8);
     assert(vt_bracketed_paste(vt));
     vt_feed(vt, "\x1b[?25l", 6);
@@ -775,6 +798,14 @@ static void test_new_elements(void) {
     assert(strstr(frame, "\xe2\x95\xad") != NULL);  // caja del toast
     for (int i = 0; i < 4; i++) vt_tick(vt);
     frame = vt_render(vt);
+    assert(strstr(frame, "\xe2\x95\xad") == NULL);
+
+    // Sin toast, toast_id 0 no debe resolver al <mark> de id 0 y pintar una
+    // caja fantasma en el primer frame (ticks 0).
+    vt = make_vt(10, 60);
+    vt_feed(vt, "\x1b]9901;MARK\x07", strlen("\x1b]9901;MARK\x07"));
+    frame = vt_render(vt);
+    assert(strstr(frame, "MARK") != NULL);
     assert(strstr(frame, "\xe2\x95\xad") == NULL);
     puts("new elements OK");
 }

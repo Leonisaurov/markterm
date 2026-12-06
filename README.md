@@ -77,6 +77,10 @@ $ python3 scripts/markterm-demo-cascade.py
 $ python3 scripts/markterm-demo-toolbar.py
 ```
 
+También se puede envolver un comando (`./markterm python3 script.py`): si al
+terminar deja elementos vivos, markterm lanza una shell en el mismo PTY para
+seguir trabajando debajo. Sin elementos, sale con el código del comando.
+
 Otras opciones: `./markterm --demo` (mark + separador al arrancar),
 `./markterm --help`, `./markterm --version`.
 
@@ -217,9 +221,10 @@ recibe) tres MP4 de 4 s y monta la interfaz; `scripts/markterm-video.py`
 reproduce cualquier archivo que ffmpeg entienda. Requiere `ffmpeg` y `ffprobe`
 en el `PATH`. El uso normal es ejecutarlos **dentro** de markterm: el script
 termina y el prompt sigue disponible debajo del vídeo. Si los lanzas como
-comando envuelto (`./markterm python3 scripts/markterm-demo-video.py ...`), no
-hay shell debajo y la vista sigue viva después de que el script registre el
-clip: pulsa `q` para salir.
+comando envuelto (`./markterm python3 scripts/markterm-demo-video.py ...`),
+markterm abre una shell en el mismo PTY cuando el script termina y deja
+elementos vivos, así que el prompt también queda disponible debajo del clip.
+En ambos casos se sale con `exit` (o Ctrl+C).
 
 Las acciones de un botón pueden encadenarse con `+` (un `+` literal se escribe
 `\+`) y crear otros elementos: `progress|<id>|<delta>`, `input|<id>|<prompt>`,

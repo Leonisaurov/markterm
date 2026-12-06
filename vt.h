@@ -155,6 +155,7 @@ typedef struct Vt {
     VtCell alt[VT_MAX_ROWS][VT_MAX_COLS];
     VtCell history[VT_SCROLLBACK][VT_MAX_COLS];
     int line_ids[VT_MAX_ROWS];
+    int alt_saved_ids[VT_MAX_ROWS];  /* anclas de la pantalla principal */
     int history_line_ids[VT_SCROLLBACK];
     int next_line_id;
     int rows, cols;
