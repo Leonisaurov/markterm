@@ -1347,12 +1347,11 @@ class MarkTermTest(unittest.TestCase):
                           "\n".join(reconstruct(bytes(out))))
 
             # El clip avanza solo: el motor empuja frames desde vt_tick.
+            # Se espera a que la posición cambie en vez de dormir un tiempo
+            # fijo, que fallaba bajo carga si el primer frame tardaba.
             before = first["video"]["pos"]
-            time.sleep(0.5)
-            state = snapshot()
-            self.assertIsNotNone(state)
-            self.assertNotEqual(state["video"]["pos"], before,
-                                "el video no avanzó solo")
+            state = wait_for(lambda s: s["video"]["pos"] != before,
+                             "que el vídeo avance solo")
 
             # Cambio de clip con los botones.
             click(first, "2 OCEAN")
