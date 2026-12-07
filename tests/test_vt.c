@@ -1,6 +1,9 @@
 #include "../vt.h"
 
 VtMark* find_element(Vt* vt, int id);  /* internal helper */
+int menu_count(const VtMark* m);  /* internal helper */
+int menu_item(const VtMark* m, int index, char* label, size_t label_cap,
+              char* action, size_t action_cap);  /* internal helper */
 void run_action(Vt* vt, VtMark* m, const char* action);  /* internal helper */
 
 #define _GNU_SOURCE
@@ -884,6 +887,128 @@ static void test_sparkline_and_hit_widths(void) {
     puts("sparkline and hit widths OK");
 }
 
+static void test_spinner_animation(void) {
+    Vt* vt = make_vt(6, 60);
+    vt_feed(vt, "\x1b]9938;41;Cargando\x07",
+            strlen("\x1b]9938;41;Cargando\x07"));
+    VtMark* sp = find_element(vt, 41);
+    assert(sp != NULL && sp->kind == EL_SPINNER);
+    assert(strcmp(sp->text, "Cargando") == 0);
+    assert(sp->value == VT_SPINNER_BRAILLE && sp->pos == 0);
+    vt->force_redraw = true;
+    const char* frame = vt_render(vt);
+    assert(strstr(frame, "\xe2\xa0\x8b Cargando") != NULL);  // ⠋ Cargando
+
+    // Un frame cada 4 ticks (40 ticks por segundo).
+    for (int i = 0; i < 3; i++) vt_tick(vt);
+    assert(sp->pos == 0);
+    vt_tick(vt);
+    assert(sp->pos == 1);
+    vt->force_redraw = true;
+    frame = vt_render(vt);
+    assert(strstr(frame, "\xe2\xa0\x99 Cargando") != NULL);  // ⠙ Cargando
+
+    // El hit-test cubre frame + espacio + etiqueta: 10 celdas.
+    assert(vt_element_at(vt, 0, 9) >= 0);
+    assert(vt_element_at(vt, 0, 10) == -1);
+    assert(vt_element_click(vt, 0, 0, 0));  // estático: consume el clic
+
+    // Estilos alternativos y nombre desconocido (vuelve a braille).
+    vt = make_vt(6, 60);
+    vt_feed(vt, "\x1b]9938;42;Linea;line\x07",
+            strlen("\x1b]9938;42;Linea;line\x07"));
+    VtMark* line = find_element(vt, 42);
+    assert(line != NULL && line->value == VT_SPINNER_LINE);
+    vt->force_redraw = true;
+    frame = vt_render(vt);
+    assert(strstr(frame, "| Linea") != NULL);
+    line->pos = 3;
+    vt->force_redraw = true;
+    frame = vt_render(vt);
+    assert(strstr(frame, "\\ Linea") != NULL);
+
+    vt = make_vt(6, 60);
+    vt_feed(vt, "\x1b]9938;43;Raro;nope\x07",
+            strlen("\x1b]9938;43;Raro;nope\x07"));
+    VtMark* rare = find_element(vt, 43);
+    assert(rare != NULL && rare->value == VT_SPINNER_BRAILLE);
+    puts("spinner animation OK");
+}
+
+static void test_menu_and_list(void) {
+    // <menu>: items etiqueta=accion separados por ~.
+    Vt* vt = make_vt(10, 60);
+    vt_feed(vt, "\x1b]9939;61;Acciones;Abrir=toast|Abierto|60"
+                "~Cerrar=toast|Cerrado|60;0\x07",
+            strlen("\x1b]9939;61;Acciones;Abrir=toast|Abierto|60"
+                   "~Cerrar=toast|Cerrado|60;0\x07"));
+    VtMark* menu = find_element(vt, 61);
+    assert(menu != NULL && menu->kind == EL_MENU);
+    assert(menu_count(menu) == 2);
+    char label[VT_MARK_TEXT];
+    char action[VT_MARK_TEXT];
+    assert(menu_item(menu, 1, label, sizeof(label), action, sizeof(action)));
+    assert(strcmp(label, "Cerrar") == 0 && strcmp(action, "toast|Cerrado|60") == 0);
+    vt->force_redraw = true;
+    const char* frame = vt_render(vt);
+    assert(strstr(frame, "Acciones: Abrir") != NULL);
+    assert(strstr(frame, "\xe2\x96\xbe") != NULL);  // ▾
+
+    // Clic en el menú: desplegable flotante; Enter ejecuta la acción del ítem.
+    assert(vt_element_click(vt, 0, 1, 0));
+    assert(vt_modal_active(vt) && vt->modal_kind == EL_MENU);
+    frame = vt_render(vt);
+    assert(strstr(frame, "Menu: Acciones") != NULL);
+    assert(strstr(frame, "Cerrar") != NULL);
+    vt_modal_feed(vt, '\r');
+    assert(!vt_modal_active(vt));
+    assert(menu->value == 0);
+    frame = vt_render(vt);
+    assert(strstr(frame, "Abierto") != NULL);  // toast del ítem
+
+    // Flechas dentro del desplegable y segunda acción.
+    assert(vt_element_click(vt, 0, 1, 0));
+    vt_modal_move(vt, 1);
+    assert(vt->modal_sel == 1);
+    vt_modal_feed(vt, '\r');
+    assert(menu->value == 1);
+    vt->force_redraw = true;  // el render diferencial no reescribe letras iguales
+    frame = vt_render(vt);
+    assert(strstr(frame, "Cerrado") != NULL);
+
+    // <list>: bloque multilínea insertado bajo la cabecera.
+    vt = make_vt(10, 60);
+    vt_feed(vt, "\x1b]9940;62;Servidores;web-1|web-2|db-1;0;2\x07",
+            strlen("\x1b]9940;62;Servidores;web-1|web-2|db-1;0;2\x07"));
+    VtMark* list = find_element(vt, 62);
+    assert(list != NULL && list->kind == EL_LIST);
+    assert(list->max == 2 && list->value == 0 && list->pos == 0);
+    frame = vt_render(vt);
+    assert(strstr(frame, "Servidores: web-1") != NULL);
+    // "  web-1" escrito como texto VT real en la fila siguiente.
+    assert(vt_cell(vt, 1, 2) == 'w');
+    assert(vt_cell(vt, 1, 6) == '1');
+    // El hit-test cubre las filas del bloque.
+    assert(vt_element_at(vt, 1, 0) >= 0);
+    assert(vt_element_at(vt, 2, 4) >= 0);
+    assert(vt_element_at(vt, 3, 0) == -1);
+
+    assert(vt_element_click(vt, 2, 3, 0));  // segunda fila
+    assert(list->value == 1);
+    vt->force_redraw = true;
+    frame = vt_render(vt);
+    assert(strstr(frame, "Servidores: web-2") != NULL);
+
+    // Scroll por acción: la ventana de 2 filas avanza una posición.
+    vt_feed(vt, "\x1b]9929;listscroll|62|1\x07",
+            strlen("\x1b]9929;listscroll|62|1\x07"));
+    assert(list->pos == 1);
+    assert(vt_cell(vt, 1, 2) == 'w' && vt_cell(vt, 1, 4) == 'b');  // web-2
+    vt_feed(vt, "\x1b]9929;list|62|2\x07", strlen("\x1b]9929;list|62|2\x07"));
+    assert(list->value == 2);
+    puts("menu and list OK");
+}
+
 static void test_keyboard_focus(void) {
     Vt* vt = make_vt(8, 60);
     vt_feed(vt, "\x1b]9908;1;Uno;toast|UNO|40\x07",
@@ -1508,7 +1633,8 @@ static void test_video_playback(void) {
 
     // Unicode muestrea la imagen 2x respecto a la rejilla: la celda (0,0)
     // toma el píxel (0,0) arriba y el (2,0) abajo.
-    memset(stage->image_pixels, 0, (size_t)stage->image_w * stage->image_h * 3);
+    memset(stage->image_pixels, 0,
+           (size_t)stage->image_w * (size_t)stage->image_h * 3);
     size_t stride = (size_t)stage->image_w * 3;
     stage->image_pixels[0] = 255;               // (0,0) rojo
     stage->image_pixels[2 * stride + 2] = 255;  // (2,0) azul
@@ -1648,6 +1774,8 @@ int main(void) {
     test_details_in_scrollback();
     test_new_elements();
     test_sparkline_and_hit_widths();
+    test_spinner_animation();
+    test_menu_and_list();
     test_keyboard_focus();
     test_dump_json();
     test_action_chains();

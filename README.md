@@ -111,6 +111,7 @@ $ python3 scripts/markterm-toast.py 4 Aviso 60
 $ python3 scripts/markterm-table.py 5 'Nombre|Edad' 'Ana|30' 'Luis|40'
 $ python3 scripts/markterm-slider.py 6 Volumen 50 100
 $ python3 scripts/markterm-sparkline.py 7 CPU 12,30,24,55,70 100
+$ python3 scripts/markterm-spinner.py 7 Cargando braille
 $ python3 scripts/markterm-image.py 8 foto.png 50
 $ python3 scripts/markterm-video.py 9 video.mp4 --cols 48 --rows 9 --fps 12
 ```
@@ -160,6 +161,18 @@ cierra sola. Checkbox, slider, tabs, tabla y enlace son componentes en línea
 con los que se interactúa con el ratón; ninguno captura el teclado. Al hacer
 clic en un `<a>`, markterm muestra la URL y la copia al portapapeles del
 anfitrión con `OSC 52`.
+
+`<menu>` es un botón con desplegable flotante: `OSC 9939;<id>;<etiqueta>;<item[=acción]~item2…>;<índice> BEL`.
+Cada ítem ejecuta su propia acción (si no lleva `=`, la acción genérica del
+menú); al elegir, la cabecera muestra la opción activa. El clic lo abre y
+`1..N`, ↑/↓ y Enter eligen; Esc cancela.
+
+`<list>` es un ListView real: `OSC 9940;<id>;<título>;<item1|item2…>;<índice>[;<filas>] BEL`.
+Inserta filas de texto bajo su cabecera, igual que `<details>`, así que
+scrollean con la pantalla; la ventana es de hasta 12 filas. Clic en una fila
+para seleccionarla (la cabecera refleja la elección) y acciones `list|<id>|<índice>`
+y `listscroll|<id>|<delta>` para controlarlo desde un botón. `scripts/markterm-demo-widgets.py`
+combina menú, lista y spinner.
 
 `<sparkline>` dibuja un historial compacto con bloques Unicode y el último
 valor: `OSC 9936;<id>;<etiqueta>;<v1,v2,...>;<max>[;<unidad>] BEL`. Se actualiza
@@ -283,7 +296,9 @@ Interacción:
 Nuevos escapes: `9929;<id>;<acción>` (acción genérica), `9930;<0..2>` (tema:
 auto/claro/oscuro), `9931;<id>;<label>;<valor>;<acción>` (edittext), `9934;<id>;<texto>`
 (etiqueta estática), `9935;<columna>` (columna de los siguientes
-elementos) y `9936;<id>;<label>;<v1,v2,...>;<max>[;<unidad>]` (sparkline).
+elementos), `9936;<id>;<label>;<v1,v2,...>;<max>[;<unidad>]` (sparkline),
+`9938;<id>;<etiqueta>[;<estilo>]` (spinner), `9939;<id>;<etiqueta>;<items>;<índice>`
+(menú desplegable) y `9940;<id>;<título>;<items>;<índice>[;<filas>]` (ListView).
 Acciones:
 `theme|<n>` (o `theme|sel` desde un select), `meteradd|<id>|<delta>`,
 `sparkpush|<id>|<valor>` y `sparkset|<id>|<v1,v2,...>`.

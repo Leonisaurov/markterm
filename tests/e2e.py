@@ -1134,6 +1134,70 @@ class MarkTermTest(unittest.TestCase):
             os.close(master)
 
 
+    def test_spinner_animates(self):
+        master, proc = self.spawn([], events=False)
+        out = bytearray()
+        try:
+            self.drain(master, 0.8)
+            os.write(master, b"python3 scripts/markterm-spinner.py 34 Cargando\n")
+            rows = self.expect_text(master, out, "Cargando", timeout=20)
+            row = next(t for t in rows if "Cargando" in t)
+            first = row.split("Cargando")[0]
+
+            # vt_tick avanza el frame solo: se espera el cambio en vez de
+            # dormir un tiempo fijo.
+            self.expect(
+                master, out,
+                lambda rs: any("Cargando" in t and
+                               t.split("Cargando")[0] != first for t in rs),
+                "que el spinner cambie de frame", timeout=10)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
+    def test_menu_dropdown_runs_item_action(self):
+        master, proc = self.spawn([], events=False)
+        out = bytearray()
+        try:
+            self.drain(master, 0.8)
+            os.write(master,
+                     b'python3 scripts/markterm-menu.py 7 Acciones '
+                     b'"Abrir=toast|Abierto|60~Cerrar=toast|Cerrado|60" 0\n')
+            rows = self.expect_text(master, out, "[ Acciones", timeout=20)
+            # La línea de comando también contiene "Acciones": hay que pulsar
+            # sobre la cabecera renderizada, no sobre el eco de la shell.
+            row = next(i for i, text in enumerate(rows) if "[ Acciones" in text)
+            os.write(master, b"\x1b[<0;2;%dM" % (row + 1))
+            self.expect_text(master, out, "Menu: Acciones", timeout=10)
+            os.write(master, b"\r")
+            self.expect_text(master, out, "Abierto", timeout=10)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
+    def test_list_selects_row(self):
+        master, proc = self.spawn([], events=False)
+        out = bytearray()
+        try:
+            self.drain(master, 0.8)
+            os.write(master,
+                     b"python3 scripts/markterm-list.py 8 Servidores "
+                     b"'web-1|web-2|db-1|cache-1' 0 4\n")
+            rows = self.expect_text(master, out, "Servidores: web-1", timeout=20)
+            row = next(i for i, text in enumerate(rows) if text.strip() == "db-1")
+            os.write(master, b"\x1b[<0;4;%dM" % (row + 1))
+            self.expect_text(master, out, "Servidores: db-1", timeout=10)
+            self.expect_text(master, out, "LISTA 8: db-1", timeout=10)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
     def test_image_element_and_dump(self):
         import signal
         import tempfile

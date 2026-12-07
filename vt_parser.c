@@ -596,6 +596,51 @@ void finish_osc(Vt* vt) {
                 m->active = false;
             }
         }
+    } else if (strncmp(vt->osc, "9938;", 5) == 0) {
+        // spinner: id;etiqueta[;estilo] — indicador animado de una línea.
+        char* f[4];
+        int n = osc_fields(vt->osc + 5, f, 4);
+        VtMark* m = find_element(vt, n > 1 ? atoi(f[0]) : 0);
+        if (m == NULL || m->kind != EL_SPINNER)
+            m = alloc_element(vt, EL_SPINNER, n > 1 ? atoi(f[0]) : 0);
+        if (m != NULL && n > 1) {
+            set_element_text(m, f[1]);
+            m->value = n > 2 ? spinner_style(f[2]) : VT_SPINNER_BRAILLE;
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strncmp(vt->osc, "9939;", 5) == 0) {
+        // menu: id;etiqueta;item[=accion]~item2[=accion]...;indice
+        char* f[5];
+        int n = osc_fields(vt->osc + 5, f, 5);
+        VtMark* m = find_element(vt, n > 1 ? atoi(f[0]) : 0);
+        if (m == NULL || m->kind != EL_MENU)
+            m = alloc_element(vt, EL_MENU, n > 1 ? atoi(f[0]) : 0);
+        if (m != NULL && n > 2) {
+            set_element_text(m, f[1]);
+            size_t len = strlen(f[2]);
+            if (len >= sizeof(m->body)) len = sizeof(m->body) - 1;
+            memcpy(m->body, f[2], len);
+            m->body[len] = '\0';
+            m->value = n > 3 ? atoi(f[3]) : 0;
+            int count = menu_count(m);
+            if (m->value < 0) m->value = 0;
+            if (count > 0 && m->value >= count) m->value = count - 1;
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strncmp(vt->osc, "9940;", 5) == 0) {
+        // list: id;titulo;item1|item2|...;indice;filas_visibles
+        char* f[6];
+        int n = osc_fields(vt->osc + 5, f, 6);
+        VtMark* m = find_element(vt, n > 1 ? atoi(f[0]) : 0);
+        if (m == NULL || m->kind != EL_LIST)
+            m = alloc_element(vt, EL_LIST, n > 1 ? atoi(f[0]) : 0);
+        if (m != NULL && n > 2) {
+            set_element_text(m, f[1]);
+            list_update(vt, m, f[2], n > 3 ? atoi(f[3]) : 0,
+                        n > 4 ? atoi(f[4]) : 0);
+        }
     } else if (strncmp(vt->osc, "9930;", 5) == 0) {
         int t = atoi(vt->osc + 5);
         if (t < 0) t = 0;
@@ -1045,7 +1090,19 @@ void vt_tick(Vt* vt) {
     }
     for (int i = 0; i < VT_MAX_MARKS; i++) {
         VtMark* m = &vt->marks[i];
-        if (!m->active || m->kind != EL_MARK || !group_visible(vt, m)) continue;
+        if (!m->active || !group_visible(vt, m)) continue;
+        if (m->kind == EL_SPINNER) {
+            // 40 ticks/s: un frame cada 4 ticks (10 fps), barato de redibujar.
+            m->accum++;
+            if (m->accum >= 4) {
+                m->accum = 0;
+                m->pos = (m->pos + 1) % spinner_frame_count(m->value);
+                mark_dirty_for_line(vt, m->line_id);
+                vt->dirty = true;
+            }
+            continue;
+        }
+        if (m->kind != EL_MARK) continue;
         // 40 ticks per second; move at cps cells/second without drift.
         m->accum += m->cps;
         if (m->accum >= 40) {

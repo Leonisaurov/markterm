@@ -37,6 +37,7 @@ void reply(Vt* vt, const char* data, size_t len);
 
 
 static bool details_expand(Vt* vt, VtMark* m);
+static int element_visual_width(const Vt* vt, const VtMark* m);
 static void details_collapse(Vt* vt, VtMark* m);
 static void details_refresh(Vt* vt, VtMark* m);
 
@@ -115,6 +116,62 @@ void set_element_text(VtMark* m, const char* text) {
     m->len = decode_utf8(m->text, m->codepoints, VT_MARK_TEXT);
 }
 
+int menu_count(const VtMark* m) {
+    if (m == NULL || m->body[0] == '\0') return 0;
+    int count = 1;
+    for (const char* p = m->body; *p != '\0'; p++) {
+        if (*p == '~') count++;
+    }
+    return count;
+}
+
+static const char* menu_part(const VtMark* m, int index, size_t* len) {
+    if (m == NULL || index < 0) return NULL;
+    const char* part = m->body;
+    for (int i = 0; part != NULL; i++) {
+        const char* end = strchr(part, '~');
+        size_t n = end != NULL ? (size_t)(end - part) : strlen(part);
+        if (i == index) {
+            *len = n;
+            return part;
+        }
+        part = end != NULL ? end + 1 : NULL;
+    }
+    return NULL;
+}
+
+static void copy_trimmed(char* out, size_t cap, const char* text, size_t len) {
+    if (cap == 0) return;
+    size_t start = 0;
+    while (start < len && (text[start] == ' ' || text[start] == '\t')) start++;
+    while (len > start && (text[len - 1] == ' ' || text[len - 1] == '\t')) len--;
+    size_t n = len - start;
+    if (n >= cap) n = cap - 1;
+    memcpy(out, text + start, n);
+    out[n] = '\0';
+}
+
+bool menu_item(const VtMark* m, int index, char* label, size_t label_cap,
+               char* action, size_t action_cap) {
+    if (label_cap > 0) label[0] = '\0';
+    if (action_cap > 0) action[0] = '\0';
+    size_t len = 0;
+    const char* part = menu_part(m, index, &len);
+    if (part == NULL) return false;
+    const char* eq = memchr(part, '=', len);
+    size_t label_len = eq != NULL ? (size_t)(eq - part) : len;
+    copy_trimmed(label, label_cap, part, label_len);
+    if (eq != NULL) {
+        copy_trimmed(action, action_cap, eq + 1, len - label_len - 1);
+    } else if (m != NULL && action_cap > 0) {
+        size_t n = strlen(m->action);
+        if (n >= action_cap) n = action_cap - 1;
+        memcpy(action, m->action, n);
+        action[n] = '\0';
+    }
+    return true;
+}
+
 VtMark* find_element(Vt* vt, int id) {
     for (int i = 0; i < VT_MAX_MARKS; i++) {
         if (vt->marks[i].active && vt->marks[i].id == id) return &vt->marks[i];
@@ -167,6 +224,135 @@ static int element_top_row(const Vt* vt, const VtMark* m) {
         if (line_id_at((Vt*)vt, r) == m->line_id) return r;
     }
     return -1;
+}
+
+int list_item_count(const VtMark* m) {
+    if (m == NULL || m->body[0] == '\0') return 0;
+    int count = 1;
+    for (const char* p = m->body; *p != '\0'; p++) {
+        if (*p == '|') count++;
+    }
+    return count;
+}
+
+void list_part(const VtMark* m, int index, char* out, size_t cap) {
+    if (cap == 0) return;
+    out[0] = '\0';
+    if (m == NULL || index < 0) return;
+    const char* part = m->body;
+    for (int i = 0; part != NULL; i++) {
+        const char* end = strchr(part, '|');
+        size_t n = end != NULL ? (size_t)(end - part) : strlen(part);
+        if (i == index) {
+            if (n >= cap) n = cap - 1;
+            memcpy(out, part, n);
+            out[n] = '\0';
+            return;
+        }
+        part = end != NULL ? end + 1 : NULL;
+    }
+}
+
+// Las filas de la lista son texto VT real, como el bloque de <details>: asi
+// scrollean con la pantalla y no hace falta que el renderer pinte multfila.
+static void list_paint(Vt* vt, VtMark* m) {
+    if (m == NULL || m->kind != EL_LIST) return;
+    int top = element_top_row(vt, m);
+    if (top < 0) return;
+    for (int i = 0; i < m->max; i++) {
+        int index = m->pos + i;
+        char item[VT_MARK_TEXT];
+        char line[VT_MARK_TEXT];
+        size_t n = 0;
+        list_part(m, index, item, sizeof(item));
+        buf_add(line, &n, sizeof(line), index == m->value ? "> " : "  ");
+        buf_add(line, &n, sizeof(line), item);
+        write_text_row(vt, top + 1 + i, line,
+                       index == m->value
+                           ? (VT_ATTR_REVERSE | VT_ATTR_BOLD)
+                           : (VT_ATTR_DEF_FG | VT_ATTR_DEF_BG));
+        mark_dirty(vt, top + 1 + i);
+    }
+    vt->dirty = true;
+}
+
+void list_select(Vt* vt, VtMark* m, int index) {
+    if (m == NULL || m->kind != EL_LIST) return;
+    int count = list_item_count(m);
+    if (count <= 0) return;
+    if (index < 0) index = 0;
+    if (index >= count) index = count - 1;
+    m->value = index;
+    if (m->max > 0) {
+        if (index < m->pos) m->pos = index;
+        if (index >= m->pos + m->max) m->pos = index - m->max + 1;
+        list_paint(vt, m);
+    }
+    mark_dirty_for_line(vt, m->line_id);
+    vt->dirty = true;
+}
+
+void list_scroll(Vt* vt, VtMark* m, int delta) {
+    if (m == NULL || m->kind != EL_LIST) return;
+    int maxpos = list_item_count(m) - m->max;
+    if (maxpos < 0) maxpos = 0;
+    m->pos += delta;
+    if (m->pos < 0) m->pos = 0;
+    if (m->pos > maxpos) m->pos = maxpos;
+    list_paint(vt, m);
+}
+
+bool list_update(Vt* vt, VtMark* m, const char* items, int index, int height) {
+    if (m == NULL || m->kind != EL_LIST) return false;
+    size_t len = strlen(items);
+    if (len >= sizeof(m->body)) len = sizeof(m->body) - 1;
+    memcpy(m->body, items, len);
+    m->body[len] = '\0';
+
+    int count = list_item_count(m);
+    int top = element_top_row(vt, m);
+    if (m->max > 0 && top >= 0) {
+        delete_lines(vt, top, m->max);
+        m->max = 0;
+        top = element_top_row(vt, m);
+    }
+    if (top < 0) return true;
+
+    m->value = index;
+    if (m->value < 0) m->value = 0;
+    if (count > 0 && m->value >= count) m->value = count - 1;
+
+    int visible = height;
+    if (visible <= 0) visible = count < 5 ? count : 5;
+    if (visible > count) visible = count;
+    if (visible > VT_LIST_MAX_ROWS) visible = VT_LIST_MAX_ROWS;
+    int room = vt->rows - 1 - top;
+    if (visible > room) visible = room;
+    if (visible <= 0) {
+        m->pos = 0;
+        mark_dirty_for_line(vt, m->line_id);
+        vt->dirty = true;
+        return true;
+    }
+
+    int inserted = insert_blank_lines(vt, top, visible);
+    if (inserted <= 0) return false;
+    m->max = inserted;
+    m->pos = m->value - inserted + 1;
+    if (m->pos < 0) m->pos = 0;
+    int maxpos = count - inserted;
+    if (maxpos < 0) maxpos = 0;
+    if (m->pos > maxpos) m->pos = maxpos;
+    list_paint(vt, m);
+    // El cursor queda debajo del bloque: lo que el hijo imprima despues no
+    // pisa la ultima fila de la lista.
+    if (vt->cy <= top + inserted) {
+        vt->cy = top + inserted + 1;
+        if (vt->cy >= vt->rows) vt->cy = vt->rows - 1;
+    }
+    mark_dirty_for_line(vt, m->line_id);
+    vt->dirty = true;
+    return true;
 }
 
 static void image_dirty_rows(Vt* vt, const VtMark* m) {
@@ -395,6 +581,55 @@ void sparkline_suffix(const VtMark* m, char* out, size_t cap) {
         snprintf(out, cap, "%d%s", m->value, m->unit);
     else
         snprintf(out, cap, "%d%%", pct_of(m->value, m->max));
+}
+
+// El <spinner> es una celda animada más una etiqueta opcional: no lanza
+// ningún proceso, vt_tick avanza el frame dentro del propio elemento.
+static const char* const spinner_braille[10] = {
+    "\xe2\xa0\x8b", "\xe2\xa0\x99", "\xe2\xa0\xb9", "\xe2\xa0\xb8",
+    "\xe2\xa0\xbc", "\xe2\xa0\xb4", "\xe2\xa0\xa6", "\xe2\xa0\xa7",
+    "\xe2\xa0\x87", "\xe2\xa0\x8f",
+};
+static const char* const spinner_line[4] = { "|", "/", "-", "\\" };
+static const char* const spinner_blocks[4] = {
+    "\xe2\x96\x96", "\xe2\x96\x98", "\xe2\x96\x9d", "\xe2\x96\x97",
+};
+static const char* const spinner_pulse[4] = {
+    "\xe2\x97\x90", "\xe2\x97\x93", "\xe2\x97\x91", "\xe2\x97\x92",
+};
+
+int spinner_style(const char* name) {
+    if (name == NULL || name[0] == '\0') return VT_SPINNER_BRAILLE;
+    if (strcmp(name, "line") == 0 || strcmp(name, "ascii") == 0)
+        return VT_SPINNER_LINE;
+    if (strcmp(name, "blocks") == 0) return VT_SPINNER_BLOCKS;
+    if (strcmp(name, "pulse") == 0) return VT_SPINNER_PULSE;
+    return VT_SPINNER_BRAILLE;
+}
+
+int spinner_frame_count(int style) {
+    switch (style) {
+        case VT_SPINNER_LINE:
+        case VT_SPINNER_BLOCKS:
+        case VT_SPINNER_PULSE:
+            return 4;
+        default:
+            return 10;
+    }
+}
+
+const char* spinner_frame(int style, int pos) {
+    const char* const* frames = spinner_braille;
+    switch (style) {
+        case VT_SPINNER_LINE: frames = spinner_line; break;
+        case VT_SPINNER_BLOCKS: frames = spinner_blocks; break;
+        case VT_SPINNER_PULSE: frames = spinner_pulse; break;
+        default: break;
+    }
+    int count = spinner_frame_count(style);
+    pos %= count;
+    if (pos < 0) pos += count;
+    return frames[pos];
 }
 
 void show_event(Vt* vt, int line_id, const char* text, int start_col) {
@@ -1029,6 +1264,22 @@ void run_single_action(Vt* vt, VtMark* action_mark, char* action) {
             mark_dirty_for_line(vt, m->line_id);
             vt->dirty = true;
         }
+    } else if (strcmp(f[0], "menu") == 0 && n > 2) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && m->kind == EL_MENU) {
+            int idx = atoi(f[2]);
+            if (idx < 0) idx = 0;
+            if (menu_count(m) > 0 && idx >= menu_count(m)) idx = menu_count(m) - 1;
+            m->value = idx;
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
+        }
+    } else if (strcmp(f[0], "list") == 0 && n > 2) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && m->kind == EL_LIST) list_select(vt, m, atoi(f[2]));
+    } else if (strcmp(f[0], "listscroll") == 0 && n > 2) {
+        VtMark* m = find_element(vt, atoi(f[1]));
+        if (m != NULL && m->kind == EL_LIST) list_scroll(vt, m, atoi(f[2]));
     } else if (strcmp(f[0], "row") == 0 && n > 2) {
         VtMark* m = find_element(vt, atoi(f[1]));
         if (m != NULL && m->kind == EL_TABLE) {
@@ -1393,7 +1644,41 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
     if (idx < 0) return false;
     VtMark* m = &vt->marks[idx];
 
-    if (m->kind == EL_TEXT || m->kind == EL_IMAGE) return true;  // estáticos
+    // Los estáticos consumen el clic sin reenviar nada al hijo.
+    if (m->kind == EL_TEXT || m->kind == EL_IMAGE || m->kind == EL_SPINNER)
+        return true;
+    if (m->kind == EL_LIST) {
+        int top = element_top_row(vt, m);
+        if (top < 0) return true;
+        if (row == top) return true;  // la cabecera solo consume el clic
+        if (m->max <= 0) return false;
+        int index = m->pos + (row - top - 1);
+        if (index < 0 || index >= list_item_count(m)) return false;
+        list_select(vt, m, index);
+        char item[VT_MARK_TEXT];
+        char out[VT_MARK_TEXT + 32];
+        list_part(m, index, item, sizeof(item));
+        snprintf(out, sizeof(out), "LISTA %d: %s", m->id, item);
+        // La seleccion es el valor visible del componente (como la
+        // sparkline): se muestra aunque MARKTERM_EVENTS este apagado.
+        show_event_ex(vt, m->line_id, out, element_visual_width(vt, m) + 2, true);
+        run_action(vt, m, m->action);
+        return true;
+    }
+    if (m->kind == EL_MENU) {
+        int count = menu_count(m);
+        int selected = m->value;
+        if (selected < 0 || selected >= count) selected = 0;
+        vt->modal_sel = selected;
+        vt->modal_active = true;
+        vt->modal_id = m->id;
+        vt->modal_kind = EL_MENU;
+        snprintf(vt->modal_prompt, sizeof(vt->modal_prompt), "%s", m->text);
+        vt->modal_value[0] = '\0';
+        vt->modal_len = 0;
+        dirty_modal_rows(vt);
+        return true;
+    }
     if (m->kind == EL_LINK) {
         copy_to_clipboard(vt, m->url);
         char out[VT_MARK_TEXT + 32];
@@ -1588,6 +1873,7 @@ static bool focus_eligible(const Vt* vt, const VtMark* m) {
         case EL_METER:
         case EL_EDIT:
         case EL_SELECT:
+        case EL_MENU:
         case EL_SPARKLINE:
             break;
         default:
@@ -1747,12 +2033,18 @@ void vt_edit_feed(Vt* vt, unsigned char c) {
 bool vt_modal_active(const Vt* vt) { return vt->modal_active; }
 
 void vt_modal_move(Vt* vt, int delta) {
-    if (!vt->modal_active || vt->modal_kind != EL_SELECT) return;
+    if (!vt->modal_active ||
+        (vt->modal_kind != EL_SELECT && vt->modal_kind != EL_MENU))
+        return;
     VtMark* m = find_element(vt, vt->modal_id);
     if (m == NULL) return;
     int count = 0;
-    char field[VT_MARK_TEXT];
-    while (pipe_field(m->body, count, field, sizeof(field))) count++;
+    if (vt->modal_kind == EL_MENU) {
+        count = menu_count(m);
+    } else {
+        char field[VT_MARK_TEXT];
+        while (pipe_field(m->body, count, field, sizeof(field))) count++;
+    }
     if (count <= 0) return;
     vt->modal_sel += delta;
     if (vt->modal_sel < 0) vt->modal_sel = count - 1;
@@ -1766,24 +2058,40 @@ void vt_modal_feed(Vt* vt, unsigned char c) {
     if (m != NULL) mark_dirty_for_line(vt, m->line_id);
     dirty_modal_rows(vt);
 
-    if (vt->modal_kind == EL_SELECT && m != NULL) {
+    if ((vt->modal_kind == EL_SELECT || vt->modal_kind == EL_MENU) &&
+        m != NULL) {
         if (c == '\r' || c == '\n') {
             char field[VT_MARK_TEXT];
-            if (!pipe_field(m->body, vt->modal_sel, field, sizeof(field)))
-                field[0] = '\0';
+            char act[VT_MARK_TEXT];
+            field[0] = '\0';
+            act[0] = '\0';
             char out[VT_MARK_TEXT + 64];
-            snprintf(out, sizeof(out), "SELECT %d: %s", m->id, field);
+            if (vt->modal_kind == EL_MENU) {
+                menu_item(m, vt->modal_sel, field, sizeof(field),
+                          act, sizeof(act));
+                snprintf(out, sizeof(out), "MENU %d: %s", m->id, field);
+            } else {
+                if (!pipe_field(m->body, vt->modal_sel, field, sizeof(field)))
+                    field[0] = '\0';
+                snprintf(out, sizeof(out), "SELECT %d: %s", m->id, field);
+            }
             show_event(vt, m->line_id, out, (int)strlen(m->text) + 8);
             m->value = vt->modal_sel;
-            run_action(vt, m, m->action);
+            run_action(vt, m, act[0] != '\0' ? act : m->action);
             vt->modal_active = false;
+            mark_dirty_for_line(vt, m->line_id);
+            vt->dirty = true;
             return;
         }
         if (c == 27) { vt->modal_active = false; return; }
         if (c >= '1' && c <= '9') {
             int idx = c - '1';
             char field[VT_MARK_TEXT];
-            if (pipe_field(m->body, idx, field, sizeof(field))) vt->modal_sel = idx;
+            if (vt->modal_kind == EL_MENU) {
+                if (idx < menu_count(m)) vt->modal_sel = idx;
+            } else if (pipe_field(m->body, idx, field, sizeof(field))) {
+                vt->modal_sel = idx;
+            }
         }
         return;
     }
@@ -1913,6 +2221,28 @@ static int element_visual_width(const Vt* vt, const VtMark* m) {
                    decode_utf8(m->body, NULL, 0) + 5;
         case EL_SPARKLINE:
             return sparkline_width(m);
+        case EL_MENU: {
+            int width = decode_utf8(m->text, NULL, 0) + 8;
+            char item[VT_MARK_TEXT];
+            char act[VT_MARK_TEXT];
+            if (menu_item(m, m->value, item, sizeof(item), act, sizeof(act)))
+                width += decode_utf8(item, NULL, 0);
+            return width;
+        }
+        case EL_LIST: {
+            int width = decode_utf8(m->text, NULL, 0) + 2;
+            char item[VT_MARK_TEXT];
+            if (list_item_count(m) > 0) {
+                list_part(m, m->value, item, sizeof(item));
+                width += 2 + decode_utf8(item, NULL, 0);
+            }
+            return width;
+        }
+        case EL_SPINNER:
+            // Un frame, separador y etiqueta opcional.
+            return 1 + (m->text[0] != '\0'
+                            ? 1 + decode_utf8(m->text, NULL, 0)
+                            : 0);
         case EL_IMAGE:
             return vt_image_cells_x(m);
         default:
@@ -1933,6 +2263,19 @@ int vt_element_at(const Vt* vt, int row, int col) {
             int rows = vt_image_cells_y(m);
             if (top < 0 || row < top || row >= top + rows) continue;
             if (col >= m->x && col - m->x < vt_image_cells_x(m)) return i;
+            continue;
+        }
+        if (m->kind == EL_LIST) {
+            // Cabecera + filas insertadas debajo; el bloque se ancla al
+            // line_id de la cabecera, como <details>.
+            int top = element_top_row(vt, m);
+            if (top < 0 || col < m->x) continue;
+            if (row == top) {
+                if (col - m->x < element_visual_width(vt, m)) return i;
+            } else if (m->max > 0 && row > top && row <= top + m->max &&
+                       col < vt->cols) {
+                return i;
+            }
             continue;
         }
         if (m->line_id != line_id) continue;

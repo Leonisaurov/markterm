@@ -50,6 +50,17 @@ int sparkline_level(int value, int max);
 void sparkline_set(VtMark* m, const char* values, int max);
 bool sparkline_push(VtMark* m, int value);
 void sparkline_suffix(const VtMark* m, char* out, size_t cap);
+int menu_count(const VtMark* m);
+bool menu_item(const VtMark* m, int index, char* label, size_t label_cap,
+               char* action, size_t action_cap);
+int list_item_count(const VtMark* m);
+void list_part(const VtMark* m, int index, char* out, size_t cap);
+bool list_update(Vt* vt, VtMark* m, const char* items, int index, int height);
+void list_select(Vt* vt, VtMark* m, int index);
+void list_scroll(Vt* vt, VtMark* m, int delta);
+int spinner_style(const char* name);
+int spinner_frame_count(int style);
+const char* spinner_frame(int style, int pos);
 void set_separator(Vt* vt, int id);
 bool image_load(Vt* vt, VtMark* m, const char* path);
 void image_release(VtMark* m);

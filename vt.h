@@ -10,6 +10,7 @@
 #define VT_SCROLLBACK 500
 #define VT_MARK_TEXT 512
 #define VT_SPARK_MAX 32
+#define VT_LIST_MAX_ROWS 12
 #define VT_MAX_MARKS 64
 #define VT_MAX_SPAWN_FDS 8
 #define VT_PATH_MAX 512
@@ -49,6 +50,12 @@ typedef struct {
 /* Host graphics protocol used for <image>; 0 keeps the half-block fallback. */
 #define VT_GRAPHICS_OFF   0
 #define VT_GRAPHICS_KITTY 1
+
+/* Estilos de <spinner>: el frame lo avanza vt_tick, no un proceso hijo. */
+#define VT_SPINNER_BRAILLE 0
+#define VT_SPINNER_LINE    1
+#define VT_SPINNER_BLOCKS  2
+#define VT_SPINNER_PULSE   3
 
 typedef void (*VtGraphicsSink)(const char* data, size_t len, void* ctx);
 
@@ -109,6 +116,9 @@ typedef enum {
     EL_SPARKLINE,
     EL_TEXT,
     EL_IMAGE,
+    EL_SPINNER,
+    EL_MENU,
+    EL_LIST,
 } VtElementKind;
 
 typedef struct {

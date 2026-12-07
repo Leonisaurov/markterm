@@ -77,15 +77,29 @@ static void modal_geometry(Vt* vt, int* top, int* left, int* w, int* h) {
     if (width < 12) width = vt->cols;
     if (width < 4 || width > VT_MAX_COLS) { *h = 0; return; }
     int height = vt->modal_kind == EL_DIALOG ? 5 : 3;
-    if (vt->modal_kind == EL_SELECT) {
+    if (vt->modal_kind == EL_SELECT || vt->modal_kind == EL_MENU) {
         VtMark* sel = find_element(vt, vt->modal_id);
         int opts = 0;
         char fld[VT_MARK_TEXT];
         if (sel != NULL) {
-            while (pipe_field(sel->body, opts, fld, sizeof(fld))) opts++;
+            if (vt->modal_kind == EL_MENU) {
+                opts = menu_count(sel);
+            } else {
+                while (pipe_field(sel->body, opts, fld, sizeof(fld))) opts++;
+            }
         }
-        height = 2 + opts;
+        // Titulo + una fila por opcion + bordes. Sin esto la ultima
+        // opcion se quedaba fuera de la caja.
+        height = 3 + opts;
         if (height < 3) height = 3;
+        if (height > 9) height = 9;
+        int t = (vt->rows - height) / 2;
+        if (t < 0) t = 0;
+        *top = t;
+        *left = (vt->cols - width) / 2;
+        *w = width;
+        *h = height;
+        return;
     }
     if (height > 6) height = 6;
     int t = (vt->rows - height) / 2;
@@ -194,17 +208,27 @@ static void build_modal(Vt* vt) {
         field[n + 1] = '_';
         field[n + 2] = '\0';
         modal_text(vt, 3, field, VT_ATTR_REVERSE | VT_ATTR_DEF_FG | VT_ATTR_DEF_BG);
-    } else if (vt->modal_kind == EL_SELECT) {
+    } else if (vt->modal_kind == EL_SELECT || vt->modal_kind == EL_MENU) {
         char title[VT_MARK_TEXT];
         size_t tn = 0;
-        buf_add(title, &tn, sizeof(title), " Selecciona: ");
+        buf_add(title, &tn, sizeof(title),
+                vt->modal_kind == EL_MENU ? " Menu: " : " Selecciona: ");
         buf_add(title, &tn, sizeof(title), vt->modal_prompt);
         modal_text(vt, 1, title, border_attr);
         VtMark* sel = find_element(vt, vt->modal_id);
-        char fld[VT_MARK_TEXT];
         for (int rr = 2; rr < h - 1; rr++) {
             int idx = rr - 2;
-            if (sel == NULL || !pipe_field(sel->body, idx, fld, sizeof(fld))) continue;
+            char fld[VT_MARK_TEXT];
+            fld[0] = '\0';
+            if (sel != NULL) {
+                if (vt->modal_kind == EL_MENU) {
+                    char act[VT_MARK_TEXT];
+                    menu_item(sel, idx, fld, sizeof(fld), act, sizeof(act));
+                } else {
+                    pipe_field(sel->body, idx, fld, sizeof(fld));
+                }
+            }
+            if (fld[0] == '\0') continue;
             char line[VT_MARK_TEXT];
             size_t n = 0;
             buf_ch(line, &n, sizeof(line), ' ');
@@ -428,6 +452,22 @@ static VtCell rendered_cell(Vt* vt, int r, int c, uint64_t mark_mask,
             focus_style(vt, m, &cell);
             continue;
         }
+        if (m->kind == EL_SPINNER) {
+            char line[VT_MARK_TEXT];
+            size_t n = 0;
+            buf_add(line, &n, sizeof(line), spinner_frame(m->value, m->pos));
+            if (m->text[0] != '\0') {
+                buf_ch(line, &n, sizeof(line), ' ');
+                buf_add(line, &n, sizeof(line), m->text);
+            }
+            int count = decode_utf8(line, glyphs, VT_MARK_TEXT);
+            if (ec >= count) continue;
+            cell.cp = glyphs[ec];
+            style |= VT_ATTR_BOLD;
+            style_cell(&m->style, &cell, style);
+            focus_style(vt, m, &cell);
+            continue;
+        }
         switch (m->kind) {
             case EL_MARK: {
                 int idx = ec - m->pos;
@@ -598,6 +638,43 @@ static VtCell rendered_cell(Vt* vt, int r, int c, uint64_t mark_mask,
                 }
                 int count_glyphs = decode_utf8(line, glyphs, VT_MARK_TEXT);
                 if (ec >= count_glyphs) continue;
+                cell.cp = glyphs[ec];
+                style |= VT_ATTR_BOLD;
+                break;
+            }
+            case EL_MENU: {
+                char line[VT_MARK_TEXT];
+                size_t n = 0;
+                char item[VT_MARK_TEXT];
+                char act[VT_MARK_TEXT];
+                buf_add(line, &n, sizeof(line), "[ ");
+                buf_add(line, &n, sizeof(line), m->text);
+                if (menu_item(m, m->value, item, sizeof(item), act, sizeof(act)) &&
+                    item[0] != '\0') {
+                    buf_add(line, &n, sizeof(line), ": ");
+                    buf_add(line, &n, sizeof(line), item);
+                }
+                buf_add(line, &n, sizeof(line), " \xe2\x96\xbe ]");
+                int count = decode_utf8(line, glyphs, VT_MARK_TEXT);
+                if (ec >= count) continue;
+                cell.cp = glyphs[ec];
+                style |= VT_ATTR_BOLD;
+                break;
+            }
+            case EL_LIST: {
+                // Solo la cabecera: las filas son texto VT insertado debajo.
+                char line[VT_MARK_TEXT];
+                size_t n = 0;
+                char item[VT_MARK_TEXT];
+                buf_add(line, &n, sizeof(line), "\xe2\x96\xa4 ");
+                buf_add(line, &n, sizeof(line), m->text);
+                if (list_item_count(m) > 0) {
+                    list_part(m, m->value, item, sizeof(item));
+                    buf_add(line, &n, sizeof(line), ": ");
+                    buf_add(line, &n, sizeof(line), item);
+                }
+                int count = decode_utf8(line, glyphs, VT_MARK_TEXT);
+                if (ec >= count) continue;
                 cell.cp = glyphs[ec];
                 style |= VT_ATTR_BOLD;
                 break;
@@ -833,6 +910,9 @@ static const char* kind_name(int kind) {
         case EL_SPARKLINE: return "sparkline";
         case EL_TEXT: return "text";
         case EL_IMAGE: return "image";
+        case EL_SPINNER: return "spinner";
+        case EL_MENU: return "menu";
+        case EL_LIST: return "list";
         default: return "none";
     }
 }

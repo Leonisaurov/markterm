@@ -59,6 +59,9 @@ lint:
 	$(CC) $(CFLAGS) $(STRICT_CFLAGS) -Werror -I$(TI_DIR) -c vt_elements.c -o /tmp/markterm_vt_elements_lint.o
 	$(CC) $(CFLAGS) $(STRICT_CFLAGS) -Werror -I$(TI_DIR) -c vt_render.c -o /tmp/markterm_vt_render_lint.o
 	$(CC) $(CFLAGS) $(STRICT_CFLAGS) -Werror -I$(TI_DIR) -c vt_graphics.c -o /tmp/markterm_vt_graphics_lint.o
+	$(CC) $(CFLAGS) $(STRICT_CFLAGS) -Werror -I. -c tests/test_vt.c -o /tmp/markterm_test_vt_lint.o
+	$(CC) $(CFLAGS) $(STRICT_CFLAGS) -Werror -I. -c tests/bench_vt.c -o /tmp/markterm_bench_vt_lint.o
+	$(CC) $(CFLAGS) $(STRICT_CFLAGS) -Werror -I. -c fuzz/fuzz_vt.c -o /tmp/markterm_fuzz_vt_lint.o
 	rm -f /tmp/markterm_*_lint.o
 
 # Las fuentes se compilan dentro del target: reutilizar los .o de CC dejaba

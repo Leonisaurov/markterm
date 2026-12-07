@@ -10,7 +10,7 @@
 static double now(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec + ts.tv_nsec / 1e9;
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
 
 int main(void) {
@@ -23,7 +23,8 @@ int main(void) {
     double start = now();
     for (size_t off = 0; off < total; off += 4096) vt_feed(&vt, chunk, 4096);
     double elapsed = now() - start;
-    printf("vt_feed: %.1f MB/s (%.3f s for 1 MiB)\n", total / elapsed / 1e6, elapsed);
+    printf("vt_feed: %.1f MB/s (%.3f s for 1 MiB)\n",
+           (double)total / elapsed / 1e6, elapsed);
     free(chunk);
 
     vt_init(&vt, 24, 80);
