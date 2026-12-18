@@ -136,7 +136,7 @@ def main():
         raise SystemExit("VideoView admite como máximo 4 clips")
 
     P = THEMES["aurora"]
-    left = max(1, (cols - max(width, 58)) // 2)
+    left = max(1, (cols - width) // 2)
     offset(left)
     style(P["accent"], None, "bold")
     emit("9934;%d;markterm.tv  ·  VIDEOVIEW  ·  %d CLIPS  ·  %d FPS"

@@ -1581,6 +1581,21 @@ static void test_kitty_graphics(void) {
     assert(strstr(chunks, "w=37,h=16") != NULL);
     assert(strstr(chunks, "C=1") != NULL);
 
+    // Recorte superior: si el ancla del stage sube al historial, la parte
+    // inferior que sigue en pantalla se recoloca recortando la fuente (y>0)
+    // en vez de borrar la imagen de golpe.
+    m->image_cols = 16;
+    m->image_rows = 6;
+    vt_feed(vt, "\x1b[8;1H", 6);
+    vt_feed(vt, "\n", 1);
+    before = cap.len;
+    vt_graphics_emit(vt, capture_graphics, &cap);
+    const char* scrolled = cap.data + before;
+    assert(strstr(scrolled, "a=p,i=1,p=1,c=16,r=5") != NULL);
+    assert(strstr(scrolled, "x=0,y=4,w=64,h=20") != NULL);
+    assert(strstr(scrolled, "C=1") != NULL);
+    assert(strstr(scrolled, "a=t") == NULL);  // solo recoloca, no retransmite
+
     // Si el elemento desaparece se borra su imagen en el host.
     m->active = false;
     before = cap.len;

@@ -80,6 +80,7 @@ typedef struct {
     unsigned int placement_id;  /* id de colocación emparejado con image_id */
     unsigned int serial;        /* image_serial de la imagen transmitida */
     int row, col, cols, rows;   /* última colocación conocida */
+    int src_x, src_y;           /* recorte fuente de la última colocación */
     bool placed;
 } VtImageSlot;
 

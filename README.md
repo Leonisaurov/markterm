@@ -242,7 +242,9 @@ redecodificar al cambiar de modo. `scripts/markterm-demo-video.py` genera (o
 recibe) tres MP4 de 4 s y monta la interfaz; `scripts/markterm-video.py`
 reproduce cualquier archivo que ffmpeg entienda. Requiere `ffmpeg` y `ffprobe`
 en el `PATH`. El uso normal es ejecutarlos **dentro** de markterm: el script
-termina y el prompt sigue disponible debajo del vídeo. Si los lanzas como
+termina y el prompt sigue disponible debajo del vídeo. El stage se centra,
+reserva exactamente sus filas y, si se desplaza más allá de la ventana, se
+recorta por arriba o por abajo sin invadir controles ni prompt. Si los lanzas como
 comando envuelto (`./markterm python3 scripts/markterm-demo-video.py ...`),
 markterm abre una shell en el mismo PTY cuando el script termina y deja
 elementos vivos, así que el prompt también queda disponible debajo del clip.

@@ -14,6 +14,10 @@ void append_cp(char** buf, size_t* len, size_t* cap, uint32_t cp);
 int pct_of(int value, int max);
 bool group_visible(const Vt* vt, const VtMark* mark);
 int line_id_at(Vt* vt, int row);
+/* Fila visible del ancla de un mark; puede ser negativa si el ancla quedó en
+ * el historial por encima de la ventana (recorte superior). INT_MIN si el
+ * mark no está en ninguna fila visible ni en el historial. */
+int mark_visible_top(Vt* vt, const VtMark* mark);
 int decode_utf8(const char* text, uint32_t* out, int max);
 VtMark* find_element(Vt* vt, int id);
 bool in_modal(Vt* vt, int row, int col);

@@ -1435,6 +1435,19 @@ class MarkTermTest(unittest.TestCase):
             self.assertIn("funcionan con F6",
                           "\n".join(reconstruct(bytes(out))))
 
+            # La región del stage ocupa solo sus filas: los controles, la pista
+            # y el cursor/prompt quedan debajo, nunca dentro de la imagen.
+            image = next(e for e in first["elements"] if e["kind"] == "image")
+            stage_bottom = image["row"] + image["image_h"] // 4
+            controls = [e for e in first["elements"] if e["kind"] == "button"]
+            self.assertTrue(controls)
+            for control in controls:
+                self.assertGreaterEqual(
+                    control["row"], stage_bottom,
+                    "la imagen del video invade el botón %r" % control["text"])
+            self.assertGreaterEqual(first["cursor"]["y"], stage_bottom,
+                                    "el cursor/prompt queda dentro del video")
+
             # El clip avanza solo: el motor empuja frames desde vt_tick.
             # Se espera a que la posición cambie en vez de dormir un tiempo
             # fijo, que fallaba bajo carga si el primer frame tardaba.

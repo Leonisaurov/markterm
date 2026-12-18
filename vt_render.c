@@ -1,5 +1,6 @@
 #include "vt_internal.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -817,18 +818,19 @@ const char* vt_render(Vt* vt) {
     for (int i = 0; i < VT_MAX_MARKS; i++) {
         VtMark* m = &vt->marks[i];
         if (!m->active || !group_visible(vt, m)) continue;
-        int top = -1;
-        for (int r = 0; r < vt->rows; r++) {
-            if (line_id_at(vt, r) == m->line_id) { top = r; break; }
-        }
-        if (top < 0) continue;
+        int top = mark_visible_top(vt, m);
         m->row = top;
         if (m->kind == EL_IMAGE) {
+            if (top == INT_MIN) continue;
+            int start = top < 0 ? 0 : top;
             int rows = vt_image_cells_y(m);
-            for (int r = top; r < top + rows && r < vt->rows; r++)
+            int end = top + rows;
+            if (end > vt->rows) end = vt->rows;
+            for (int r = start; r < end; r++)
                 image_mask[r] |= (uint64_t)1 << i;
             continue;
         }
+        if (top < 0 || top >= vt->rows) continue;
         mark_mask[top] |= (uint64_t)1 << i;
     }
 
@@ -1019,18 +1021,19 @@ char* vt_dump_json(Vt* vt) {
     for (int i = 0; i < VT_MAX_MARKS; i++) {
         VtMark* m = &vt->marks[i];
         if (!m->active || !group_visible(vt, m)) continue;
-        int top = -1;
-        for (int r = 0; r < vt->rows; r++) {
-            if (line_id_at(vt, r) == m->line_id) { top = r; break; }
-        }
-        if (top < 0) continue;
+        int top = mark_visible_top(vt, m);
         m->row = top;
         if (m->kind == EL_IMAGE) {
+            if (top == INT_MIN) continue;
+            int start = top < 0 ? 0 : top;
             int rows = vt_image_cells_y(m);
-            for (int r = top; r < top + rows && r < vt->rows; r++)
+            int end = top + rows;
+            if (end > vt->rows) end = vt->rows;
+            for (int r = start; r < end; r++)
                 image_mask[r] |= (uint64_t)1 << i;
             continue;
         }
+        if (top < 0 || top >= vt->rows) continue;
         mark_mask[top] |= (uint64_t)1 << i;
     }
     for (int r = 0; r < vt->rows; r++) {

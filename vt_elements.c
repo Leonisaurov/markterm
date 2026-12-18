@@ -226,6 +226,27 @@ static int element_top_row(const Vt* vt, const VtMark* m) {
     return -1;
 }
 
+int mark_visible_top(Vt* vt, const VtMark* m) {
+    int line_id = m->line_id;
+    for (int r = 0; r < vt->rows; r++) {
+        if (line_id_at(vt, r) == line_id) return r;
+    }
+    // El ancla pudo quedar justo por encima de la ventana, en el historial:
+    // las imágenes se recortan por arriba en vez de desaparecer de golpe.
+    for (int idx = vt->hist_count - 1; idx >= 0; idx--) {
+        int actual = (vt->hist_head - vt->hist_count + idx + VT_SCROLLBACK)
+                     % VT_SCROLLBACK;
+        if (vt->history_line_ids[actual] == line_id)
+            return (idx - vt->hist_count) + vt->view;
+    }
+    // Con scrollback activo el ancla puede estar en la pantalla pero fuera de
+    // la ventana visible; se devuelve su fila desplazada.
+    for (int sr = 0; sr < vt->rows; sr++) {
+        if (vt->line_ids[sr] == line_id) return sr + vt->view;
+    }
+    return INT_MIN;
+}
+
 int list_item_count(const VtMark* m) {
     if (m == NULL || m->body[0] == '\0') return 0;
     int count = 1;
@@ -357,10 +378,13 @@ bool list_update(Vt* vt, VtMark* m, const char* items, int index, int height) {
 
 static void image_dirty_rows(Vt* vt, const VtMark* m) {
     if (m->image_pixels == NULL || m->image_h <= 0) return;
-    int top = element_top_row(vt, m);
-    if (top < 0) return;
+    int top = mark_visible_top(vt, m);
+    if (top == INT_MIN) return;
     int rows = vt_image_cells_y(m);
-    for (int r = top; r < top + rows && r < vt->rows; r++) mark_dirty(vt, r);
+    int start = top < 0 ? 0 : top;
+    int end = top + rows;
+    if (end > vt->rows) end = vt->rows;
+    for (int r = start; r < end; r++) mark_dirty(vt, r);
 }
 
 void image_release(VtMark* m) {

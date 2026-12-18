@@ -4,6 +4,7 @@
 #include "vt.h"
 #include "vt_internal.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -115,15 +116,17 @@ static void send_image(Vt* vt, const VtMark* m, unsigned int id,
 // Cuando la imagen no cabe entera se recorta con el rectángulo fuente x/y/w/h
 // en vez de dejar que el terminal la desplace.
 static void send_placement(unsigned int id, unsigned int pid, int row, int col,
-                           int cols, int rows, int src_w, int src_h,
+                           int cols, int rows, int src_x, int src_y,
+                           int src_w, int src_h,
                            VtGraphicsSink sink, void* ctx) {
-    char cmd[224];
+    char cmd[256];
     int n;
     if (src_w > 0 && src_h > 0)
         n = snprintf(cmd, sizeof(cmd),
                      "\0337\033[%d;%dH\x1b_Ga=p,i=%u,p=%u,c=%d,r=%d,z=1,q=2,"
-                     "C=1,x=0,y=0,w=%d,h=%d\x1b\\\0338",
-                     row + 1, col + 1, id, pid, cols, rows, src_w, src_h);
+                     "C=1,x=%d,y=%d,w=%d,h=%d\x1b\\\0338",
+                     row + 1, col + 1, id, pid, cols, rows,
+                     src_x, src_y, src_w, src_h);
     else
         n = snprintf(cmd, sizeof(cmd),
                      "\0337\033[%d;%dH\x1b_Ga=p,i=%u,p=%u,c=%d,r=%d,z=1,q=2,"
@@ -157,12 +160,11 @@ void vt_graphics_emit(Vt* vt, VtGraphicsSink sink, void* ctx) {
         bool present = m->active && m->image_pixels != NULL &&
                        m->image_w > 0 && m->image_h > 0 &&
                        group_visible(vt, m);
-        int top = -1;
+        int top = INT_MIN;
         if (present) {
-            for (int r = 0; r < vt->rows; r++) {
-                if (line_id_at(vt, r) == m->line_id) { top = r; break; }
-            }
-            if (top < 0 || m->x < 0 || m->x >= vt->cols) present = false;
+            top = mark_visible_top(vt, m);
+            if (top == INT_MIN || m->x < 0 || m->x >= vt->cols)
+                present = false;
         }
 
         if (!present) {
@@ -175,11 +177,14 @@ void vt_graphics_emit(Vt* vt, VtGraphicsSink sink, void* ctx) {
 
         int full_cols = vt_image_cells_x(m);
         int full_rows = vt_image_cells_y(m);
+        // Recorte vertical: si el ancla ya salió por arriba (quedó en el
+        // historial) se muestra solo la parte inferior que sigue en pantalla.
+        int hidden_top = top < 0 ? -top : 0;
+        int vis_top = top < 0 ? 0 : top;
+        int rows = full_rows - hidden_top;
+        if (vis_top >= vt->rows) rows = 0;
+        if (vis_top + rows > vt->rows) rows = vt->rows - vis_top;
         int cols = full_cols;
-        int rows = full_rows;
-        // El recorte es la parte que realmente cabe en la pantalla: nunca
-        // pedir una colocación que sobresalga por abajo ni por la derecha.
-        if (top + rows > vt->rows) rows = vt->rows - top;
         if (m->x + cols > vt->cols) cols = vt->cols - m->x;
         if (rows <= 0 || cols <= 0) {
             if (s->image_id != 0) {
@@ -188,18 +193,20 @@ void vt_graphics_emit(Vt* vt, VtGraphicsSink sink, void* ctx) {
             }
             continue;
         }
-        int src_w = 0, src_h = 0;
-        if (cols != full_cols || rows != full_rows) {
+        int src_x = 0, src_y = 0, src_w = 0, src_h = 0;
+        if (cols != full_cols || rows != full_rows || hidden_top != 0) {
             // Píxeles que corresponden a cada celda, para recortar la fuente
             // sin deformar la parte visible de la imagen.
             int sx = m->image_cols > 0 ? m->image_w / m->image_cols : 1;
             int sy = m->image_rows > 0 ? m->image_h / m->image_rows : 2;
             if (sx < 1) sx = 1;
             if (sy < 1) sy = 1;
+            src_y = hidden_top * sy;
+            if (src_y > m->image_h) src_y = m->image_h;
             src_w = cols * sx;
             src_h = rows * sy;
             if (src_w > m->image_w) src_w = m->image_w;
-            if (src_h > m->image_h) src_h = m->image_h;
+            if (src_h > m->image_h - src_y) src_h = m->image_h - src_y;
         }
 
         if (m->image_serial != s->serial) {
@@ -218,14 +225,17 @@ void vt_graphics_emit(Vt* vt, VtGraphicsSink sink, void* ctx) {
             s->placed = false;  // la retransmisión descarta la colocación
         }
 
-        if (!s->placed || s->row != top || s->col != m->x ||
-            s->cols != cols || s->rows != rows) {
-            send_placement(s->image_id, s->placement_id, top, m->x, cols, rows,
-                           src_w, src_h, sink, ctx);
-            s->row = top;
+        if (!s->placed || s->row != vis_top || s->col != m->x ||
+            s->cols != cols || s->rows != rows ||
+            s->src_x != src_x || s->src_y != src_y) {
+            send_placement(s->image_id, s->placement_id, vis_top, m->x,
+                           cols, rows, src_x, src_y, src_w, src_h, sink, ctx);
+            s->row = vis_top;
             s->col = m->x;
             s->cols = cols;
             s->rows = rows;
+            s->src_x = src_x;
+            s->src_y = src_y;
             s->placed = true;
         }
     }

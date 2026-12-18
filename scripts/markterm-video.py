@@ -73,7 +73,7 @@ def main():
     stage = args.id
     bar = args.id + 1
     status = args.id + 2
-    left = max(1, (cols - min(width, 58)) // 2)
+    left = max(1, (cols - width) // 2)
 
     name = source.stem.upper()
     P = THEMES["aurora"]
