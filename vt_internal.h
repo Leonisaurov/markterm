@@ -18,6 +18,8 @@ int line_id_at(Vt* vt, int row);
  * el historial por encima de la ventana (recorte superior). INT_MIN si el
  * mark no está en ninguna fila visible ni en el historial. */
 int mark_visible_top(Vt* vt, const VtMark* mark);
+void vt_sweep_expelled(Vt* vt);
+bool vt_line_id_alive(Vt* vt, int line_id);
 int decode_utf8(const char* text, uint32_t* out, int max);
 VtMark* find_element(Vt* vt, int id);
 bool in_modal(Vt* vt, int row, int col);
@@ -62,6 +64,9 @@ bool menu_item(const VtMark* m, int index, char* label, size_t label_cap,
 int list_item_count(const VtMark* m);
 void list_part(const VtMark* m, int index, char* out, size_t cap);
 bool list_update(Vt* vt, VtMark* m, const char* items, int index, int height);
+int table_row_count(const VtMark* m);
+void table_relayout(Vt* vt, VtMark* m);
+bool table_sort(Vt* vt, VtMark* m, int column);
 void list_select(Vt* vt, VtMark* m, int index);
 void list_scroll(Vt* vt, VtMark* m, int delta);
 int spinner_style(const char* name);

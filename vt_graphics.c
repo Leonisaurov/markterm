@@ -137,23 +137,23 @@ static void send_placement(unsigned int id, unsigned int pid, int row, int col,
 
 void vt_graphics_clear(Vt* vt, VtGraphicsSink sink, void* ctx) {
     if (sink != NULL && vt->graphics_mode == VT_GRAPHICS_KITTY) {
-        for (int i = 0; i < VT_MAX_MARKS; i++) {
+        for (int i = 0; i < vt->marks_cap; i++) {
             if (vt->image_slots[i].image_id != 0)
                 send_delete_image(vt->image_slots[i].image_id, sink, ctx);
         }
     }
-    memset(vt->image_slots, 0, sizeof(vt->image_slots));
+    memset(vt->image_slots, 0, (size_t)vt->marks_cap * sizeof(*vt->image_slots));
 }
 
 void vt_graphics_emit(Vt* vt, VtGraphicsSink sink, void* ctx) {
     if (sink == NULL || vt->graphics_mode != VT_GRAPHICS_KITTY) return;
     if (vt->graphics_reset) {
         // CSI 2J también borra las imágenes del host: hay que retransmitirlas.
-        memset(vt->image_slots, 0, sizeof(vt->image_slots));
+        memset(vt->image_slots, 0, (size_t)vt->marks_cap * sizeof(*vt->image_slots));
         vt->graphics_reset = false;
     }
 
-    for (int i = 0; i < VT_MAX_MARKS; i++) {
+    for (int i = 0; i < vt->marks_cap; i++) {
         VtMark* m = &vt->marks[i];
         VtImageSlot* s = &vt->image_slots[i];
 
@@ -163,7 +163,8 @@ void vt_graphics_emit(Vt* vt, VtGraphicsSink sink, void* ctx) {
         int top = INT_MIN;
         if (present) {
             top = mark_visible_top(vt, m);
-            if (top == INT_MIN || m->x < 0 || m->x >= vt->cols)
+            if (top == INT_MIN || m->x >= vt->cols ||
+                m->x + vt_image_cells_x(m) <= 0)
                 present = false;
         }
 
@@ -175,39 +176,24 @@ void vt_graphics_emit(Vt* vt, VtGraphicsSink sink, void* ctx) {
             continue;
         }
 
-        int full_cols = vt_image_cells_x(m);
-        int full_rows = vt_image_cells_y(m);
-        // Recorte vertical: si el ancla ya salió por arriba (quedó en el
-        // historial) se muestra solo la parte inferior que sigue en pantalla.
-        int hidden_top = top < 0 ? -top : 0;
-        int vis_top = top < 0 ? 0 : top;
-        int rows = full_rows - hidden_top;
-        if (vis_top >= vt->rows) rows = 0;
-        if (vis_top + rows > vt->rows) rows = vt->rows - vis_top;
-        int cols = full_cols;
-        if (m->x + cols > vt->cols) cols = vt->cols - m->x;
-        if (rows <= 0 || cols <= 0) {
+        // La geometría (incluido el recorte por los cuatro lados y el
+        // rectángulo fuente proporcional) viene de la fuente única.
+        VtGeom g = vt_element_geometry(vt, m);
+        if (!g.visible) {
             if (s->image_id != 0) {
                 send_delete_image(s->image_id, sink, ctx);
                 memset(s, 0, sizeof(*s));
             }
             continue;
         }
-        int src_x = 0, src_y = 0, src_w = 0, src_h = 0;
-        if (cols != full_cols || rows != full_rows || hidden_top != 0) {
-            // Píxeles que corresponden a cada celda, para recortar la fuente
-            // sin deformar la parte visible de la imagen.
-            int sx = m->image_cols > 0 ? m->image_w / m->image_cols : 1;
-            int sy = m->image_rows > 0 ? m->image_h / m->image_rows : 2;
-            if (sx < 1) sx = 1;
-            if (sy < 1) sy = 1;
-            src_y = hidden_top * sy;
-            if (src_y > m->image_h) src_y = m->image_h;
-            src_w = cols * sx;
-            src_h = rows * sy;
-            if (src_w > m->image_w) src_w = m->image_w;
-            if (src_h > m->image_h - src_y) src_h = m->image_h - src_y;
-        }
+        int vis_top = g.top;
+        int cols = g.cols;
+        int rows = g.rows;
+        int left = g.left;
+        int src_x = g.src_x, src_y = g.src_y;
+        int src_w = (g.src_w > 0 && g.src_h > 0) ? g.src_w : 0;
+        int src_h = (g.src_w > 0 && g.src_h > 0) ? g.src_h : 0;
+        if (src_w == 0) src_y = 0;
 
         if (m->image_serial != s->serial) {
             // Reutilizar el id de este slot: retransmitir con el mismo id
@@ -225,17 +211,20 @@ void vt_graphics_emit(Vt* vt, VtGraphicsSink sink, void* ctx) {
             s->placed = false;  // la retransmisión descarta la colocación
         }
 
-        if (!s->placed || s->row != vis_top || s->col != m->x ||
+        if (!s->placed || s->row != vis_top || s->col != left ||
             s->cols != cols || s->rows != rows ||
-            s->src_x != src_x || s->src_y != src_y) {
-            send_placement(s->image_id, s->placement_id, vis_top, m->x,
+            s->src_x != src_x || s->src_y != src_y ||
+            s->src_w != src_w || s->src_h != src_h) {
+            send_placement(s->image_id, s->placement_id, vis_top, left,
                            cols, rows, src_x, src_y, src_w, src_h, sink, ctx);
             s->row = vis_top;
-            s->col = m->x;
+            s->col = left;
             s->cols = cols;
             s->rows = rows;
             s->src_x = src_x;
             s->src_y = src_y;
+            s->src_w = src_w;
+            s->src_h = src_h;
             s->placed = true;
         }
     }

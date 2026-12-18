@@ -5,6 +5,7 @@ int menu_count(const VtMark* m);  /* internal helper */
 int menu_item(const VtMark* m, int index, char* label, size_t label_cap,
               char* action, size_t action_cap);  /* internal helper */
 void run_action(Vt* vt, VtMark* m, const char* action);  /* internal helper */
+int line_id_at(Vt* vt, int row);  /* internal helper */
 
 #define _GNU_SOURCE
 #include <assert.h>
@@ -1863,6 +1864,370 @@ static void test_color_fidelity(void) {
     puts("color fidelity OK");
 }
 
+
+static void test_geometry_clipping_and_diag(void) {
+    const char* path = "/tmp/markterm-test-geom.ppm";
+    static unsigned char pixels[64 * 24 * 3];
+    memset(pixels, 0x55, sizeof(pixels));
+    write_graphics_ppm(path, 64, 24, pixels);
+    Vt* vt = make_vt(6, 20);
+    vt->graphics_mode = VT_GRAPHICS_KITTY;
+    char seq[256];
+    snprintf(seq, sizeof(seq), "\x1b]9937;71;Foto;%s\x07", path);
+    vt_feed(vt, seq, strlen(seq));
+    VtMark* m = find_element(vt, 71);
+    assert(m != NULL && m->image_pixels != NULL);
+    // Relación no uniforme píxel/celda: la geometría no debe presuponer 2x/1x.
+    m->image_cols = 7;
+    m->image_rows = 3;
+    m->image_serial++;
+
+    // Recorte derecho.
+    m->x = 17;
+    VtGeom g = vt_element_geometry(vt, m);
+    assert(g.visible && g.clipped_right && !g.clipped_left);
+    assert(g.left == 17 && g.top == 0 && g.cols == 3 && g.rows == 3);
+    assert(g.full_cols == 7 && g.full_rows == 3);
+    assert(g.src_x == 0 && g.src_y == 0);
+    assert(g.src_w == 3 * 64 / 7);
+    assert(g.src_h == 24);
+    GraphicsCapture cap = {0};
+    vt_graphics_emit(vt, capture_graphics, &cap);
+    // La colocación real de kitty debe coincidir con esa misma geometría.
+    assert(strstr(cap.data, "a=p,i=1,p=1,c=3,r=3") != NULL);
+    assert(strstr(cap.data, "x=0,y=0,w=27,h=24") != NULL);
+    assert(strstr(cap.data, "\x1b[1;18H") != NULL);
+
+    // Recorte izquierdo (x negativa).
+    m->x = -2;
+    g = vt_element_geometry(vt, m);
+    assert(g.visible && g.clipped_left && !g.clipped_right);
+    assert(g.left == 0 && g.cols == 5);
+    assert(g.src_x == 2 * 64 / 7);
+    assert(g.src_w == 64 - 2 * 64 / 7);
+    cap.len = 0;
+    cap.data[0] = '\0';
+    vt_graphics_emit(vt, capture_graphics, &cap);
+    assert(strstr(cap.data, "a=p,i=1,p=1,c=5,r=3") != NULL);
+    assert(strstr(cap.data, "x=18,y=0,w=46,h=24") != NULL);
+    assert(strstr(cap.data, "\x1b[1;1H") != NULL);
+
+    // Recorte inferior: el ancla está cerca del borde y la imagen no cabe.
+    m->x = 1;
+    m->line_id = vt->line_ids[4];
+    m->row = 4;
+    g = vt_element_geometry(vt, m);
+    assert(g.visible && g.clipped_bottom && !g.clipped_top);
+    assert(g.top == 4 && g.rows == 2 && g.cols == 7);
+    assert(g.src_y == 0 && g.src_h == 2 * 24 / 3);
+    cap.len = 0;
+    cap.data[0] = '\0';
+    vt_graphics_emit(vt, capture_graphics, &cap);
+    assert(strstr(cap.data, "a=p,i=1,p=1,c=7,r=2") != NULL);
+    assert(strstr(cap.data, "\x1b[5;2H") != NULL);
+    assert(strstr(cap.data, "w=64,h=16") != NULL);
+
+    // Recorte superior al desplazar el ancla al historial.
+    m->line_id = vt->line_ids[0];
+    m->row = 0;
+    vt_feed(vt, "\x1b[6;1H\n", 7);
+    g = vt_element_geometry(vt, m);
+    assert(g.clipped_top && g.anchor == -1);
+    assert(g.top == 0 && g.rows == 2 && g.src_y == 8 && g.src_h == 16);
+
+    // Diagnóstico opcional: límites, altura real, posición y cursor en JSON.
+    vt->diag_geometry = true;
+    char* json = vt_dump_json(vt);
+    assert(strstr(json, "\"geometry\":") != NULL);
+    assert(strstr(json, "\"actual_height\":") != NULL);
+    assert(strstr(json, "\"clipped_top\":true") != NULL);
+    assert(strstr(json, "\"cursor_x\":") != NULL);
+    free(json);
+
+    vt_deinit(vt);
+    remove(path);
+    puts("geometry clipping and diagnostics OK");
+}
+
+static void test_dynamic_marks_and_expulsion(void) {
+    Vt* vt = make_vt(8, 40);
+    char seq[128];
+    for (int i = 0; i < 100; i++) {
+        snprintf(seq, sizeof(seq), "\x1b]9934;%d;E%d\x07", i + 1, i);
+        vt_feed(vt, seq, strlen(seq));
+    }
+    assert(vt->marks_cap >= 128);
+    int active = 0;
+    for (int i = 0; i < vt->marks_cap; i++)
+        if (vt->marks[i].active) active++;
+    assert(active == 100);
+    for (int i = 1; i <= 100; i++) assert(find_element(vt, i) != NULL);
+
+    // Crecimiento durante una acción encadenada: el puntero al botón no
+    // debe quedar colgando tras reasignar la tabla de marcas.
+    vt = make_vt(8, 40);
+    for (int i = 0; i < VT_MAX_MARKS - 1; i++) {
+        snprintf(seq, sizeof(seq), "\x1b]9934;%d;X\x07", i + 1);
+        vt_feed(vt, seq, strlen(seq));
+    }
+    vt_feed(vt, "\x1b]9908;900;B;details|901|D|x\x07",
+            strlen("\x1b]9908;900;B;details|901|D|x\x07"));
+    assert(vt_element_click(vt, 0, 1, 0));
+    assert(find_element(vt, 900) != NULL);
+    assert(find_element(vt, 901) != NULL);
+    assert(find_element(vt, 901)->kind == EL_DETAILS);
+
+    // Visible -> historial (invisible pero vivo) -> expulsado (recursos libres).
+    vt = make_vt(4, 20);
+    vt_feed(vt, "\x1b]9934;7;M\x07", strlen("\x1b]9934;7;M\x07"));
+    VtMark* m = find_element(vt, 7);
+    assert(m != NULL && m->active);
+    for (int i = 0; i < 10; i++) vt_feed(vt, "\n", 1);
+    m = find_element(vt, 7);
+    assert(m != NULL && m->active && !m->expelled);
+    VtGeom g = vt_element_geometry(vt, m);
+    assert(!g.visible && g.anchor < 0);
+    // Panel oculto no es expulsión.
+    vt->active_group = 2;
+    assert(find_element(vt, 7) != NULL);
+    vt->active_group = 1;
+    for (int i = 0; i < 520; i++) vt_feed(vt, "\n", 1);
+    m = find_element(vt, 7);
+    assert(m == NULL);
+    bool found_expelled = false;
+    for (int i = 0; i < vt->marks_cap; i++) {
+        if (vt->marks[i].expelled) {
+            assert(!vt->marks[i].active);
+            assert(vt->marks[i].image_pixels == NULL);
+            found_expelled = true;
+        }
+    }
+    assert(found_expelled);
+
+    // Una entrada expulsada se reutiliza y se limpia su estado.
+    vt_feed(vt, "\x1b]9934;8;N\x07", strlen("\x1b]9934;8;N\x07"));
+    m = find_element(vt, 8);
+    assert(m != NULL && m->active && !m->expelled);
+
+    // La imagen de un componente expulsado libera también sus píxeles.
+    const char* path = "/tmp/markterm-test-expel.ppm";
+    const unsigned char px[3] = {1, 2, 3};
+    write_graphics_ppm(path, 1, 1, px);
+    vt = make_vt(4, 20);
+    snprintf(seq, sizeof(seq), "\x1b]9937;9;I;%s\x07", path);
+    vt_feed(vt, seq, strlen(seq));
+    VtMark* img = find_element(vt, 9);
+    assert(img != NULL && img->image_pixels != NULL);
+    for (int i = 0; i < 530; i++) vt_feed(vt, "\n", 1);
+    assert(find_element(vt, 9) == NULL);
+    remove(path);
+    vt_deinit(vt);
+    puts("dynamic marks and expulsion OK");
+}
+
+static void test_cpu_invisible_components(void) {
+    Vt* vt = make_vt(6, 40);
+    assert(!vt_needs_tick(vt));
+    vt_feed(vt, "\x1b]9927;1\x07\x1b]9938;1;Espera;braille\x07",
+            strlen("\x1b]9927;1\x07\x1b]9938;1;Espera;braille\x07"));
+    assert(vt_needs_tick(vt));
+    vt->active_group = 2;  // el panel activo no contiene el spinner
+    assert(!vt_needs_tick(vt));
+    assert(vt_has_active_marks(vt));
+    vt->active_group = 1;
+    assert(vt_needs_tick(vt));
+
+    // En la pantalla alternativa los elementos se ocultan y no animan.
+    vt_feed(vt, "\x1b[?1049h", 8);
+    assert(!vt_needs_tick(vt));
+    vt_feed(vt, "\x1b[?1049l", 8);
+    assert(vt_needs_tick(vt));
+
+    // Un toast activo sí necesita reloj para caducar.
+    vt_feed(vt, "\x1b]9918;2;Aviso;20\x07", strlen("\x1b]9918;2;Aviso;20\x07"));
+    assert(vt_needs_tick(vt));
+    vt->toast_id = 0;
+    vt_deinit(vt);
+    puts("cpu invisible components OK");
+}
+
+static void test_resize_reflow(void) {
+    Vt* vt = make_vt(6, 20);
+    int old_ids[6];
+    for (int r = 0; r < 6; r++) {
+        char seq[32];
+        snprintf(seq, sizeof(seq), "\x1b[%d;1HL%d", r + 1, r);
+        vt_feed(vt, seq, strlen(seq));
+        old_ids[r] = vt->line_ids[r];
+    }
+    vt_feed(vt, "\x1b[1;1H\x1b]9934;5;M\x07",
+            strlen("\x1b[1;1H\x1b]9934;5;M\x07"));
+    VtMark* m = find_element(vt, 5);
+    assert(m != NULL && m->line_id == old_ids[0]);
+    vt_resize(vt, 3, 20);
+    assert(vt->rows == 3 && vt->hist_count == 3);
+    assert(vt->line_ids[0] == old_ids[3]);
+    assert(vt->line_ids[2] == old_ids[5]);
+    for (int i = 0; i < 3; i++) {
+        int actual = (vt->hist_head - vt->hist_count + i + VT_SCROLLBACK)
+                     % VT_SCROLLBACK;
+        assert(vt->history_line_ids[actual] == old_ids[i]);
+    }
+    m = find_element(vt, 5);
+    assert(m != NULL && m->active && m->line_id == old_ids[0]);
+    VtGeom g = vt_element_geometry(vt, m);
+    assert(g.anchor < 0 && g.clipped_top);
+
+    vt_resize(vt, 6, 20);
+    assert(vt->rows == 6);
+    assert(vt->line_ids[0] == old_ids[3]);
+    assert(vt->line_ids[2] == old_ids[5]);
+    assert(vt->line_ids[3] != old_ids[3]);
+
+    m->x = 15;
+    vt_resize(vt, 6, 10);
+    assert(vt->cols == 10 && m->x == 9);
+    vt_deinit(vt);
+    puts("resize reflow OK");
+}
+
+static void test_slider_drag_list_table_tabs(void) {
+    Vt* vt = make_vt(10, 40);
+    vt_feed(vt, "\x1b]9920;3;Vol;50;100\x07",
+            strlen("\x1b]9920;3;Vol;50;100\x07"));
+    VtMark* s = find_element(vt, 3);
+    assert(s != NULL);
+    assert(vt_element_click(vt, 0, 0, 0));
+    assert(vt->drag_id == 3);
+    assert(s->value == 0);
+    assert(vt_element_drag(vt, 0, 8));
+    assert(s->value == 53);
+    assert(vt->drag_changed);
+    vt_element_mouse_release(vt);
+    assert(vt->drag_id == 0 && !vt->drag_changed);
+
+    // ListView: rueda interna sin mover el historial.
+    vt = make_vt(10, 40);
+    vt_feed(vt, "\x1b]9940;4;Lista;a|b|c|d|e|f|g|h|i|j;0;3\x07",
+            strlen("\x1b]9940;4;Lista;a|b|c|d|e|f|g|h|i|j;0;3\x07"));
+    VtMark* l = find_element(vt, 4);
+    assert(l != NULL && l->max == 3);
+    run_action(vt, NULL, "list|4|8");
+    assert(l->value == 8 && l->pos == 6);
+    assert(vt_element_scroll_at(vt, 1, 0, 5));
+    assert(l->pos == 1);
+    assert(l->max == 3 && vt->view == 0);
+
+    // Tabla compacta: selección directa y orden numérico.
+    vt = make_vt(10, 60);
+    vt_feed(vt, "\x1b]9919;5;N|V;b|2;a|10;c|1\x07",
+            strlen("\x1b]9919;5;N|V;b|2;a|10;c|1\x07"));
+    VtMark* t = find_element(vt, 5);
+    assert(t != NULL && t->kind == EL_TABLE);
+    assert(vt_element_click(vt, 0, 12, 0));
+    assert(t->value == 1);
+    run_action(vt, t, "tablesort|5|1");
+    assert(strcmp(t->body, "c|1;b|2;a|10") == 0);
+
+    // Tabla multilínea: filas reales bajo la cabecera, selección y orden.
+    vt = make_vt(10, 60);
+    vt_feed(vt, "\x1b]9919;6;N|V;b|2~a|10~c|1\x07",
+            strlen("\x1b]9919;6;N|V;b|2~a|10~c|1\x07"));
+    t = find_element(vt, 6);
+    assert(t != NULL && t->max == 3);
+    vt->force_redraw = true;
+    const char* frame = vt_render(vt);
+    assert(strstr(frame, "b|2") != NULL);
+    assert(vt_element_click(vt, 2, 0, 0));
+    assert(t->value == 1);
+    run_action(vt, t, "tablesort|6|1");
+    assert(strcmp(t->body, "c|1~b|2~a|10") == 0);
+    assert(t->max == 3);
+    vt->force_redraw = true;
+    frame = vt_render(vt);
+    assert(strstr(frame, "c|1") != NULL);
+
+    // Pestañas con bases de grupo independientes.
+    vt = make_vt(8, 60);
+    vt_feed(vt, "\x1b]9917;1;A|B;a|b;0;10\x07"
+                "\x1b]9917;2;C|D;c|d;0;20\x07",
+            strlen("\x1b]9917;1;A|B;a|b;0;10\x07"
+                   "\x1b]9917;2;C|D;c|d;0;20\x07"));
+    run_action(vt, NULL, "tab|1|1");
+    assert(vt->active_group == 11);
+    run_action(vt, NULL, "tab|2|1");
+    assert(vt->active_group == 21);
+    vt_deinit(vt);
+    puts("slider drag, list, table and tabs OK");
+}
+
+static void test_nested_and_history_details(void) {
+    Vt* vt = make_vt(10, 50);
+    vt_feed(vt, "\x1b]9913;1;Padre;fila~+ Hijo|dentro^mas\x07",
+            strlen("\x1b]9913;1;Padre;fila~+ Hijo|dentro^mas\x07"));
+    VtMark* d = find_element(vt, 1);
+    assert(d != NULL);
+    assert(vt_element_click(vt, 0, 0, 0));
+    d = find_element(vt, 1);
+    assert(d->value == 1 && d->max == 2);
+    VtMark* child = NULL;
+    for (int i = 0; i < vt->marks_cap; i++) {
+        if (vt->marks[i].active && vt->marks[i].parent_id == 1) {
+            child = &vt->marks[i];
+            break;
+        }
+    }
+    assert(child != NULL && child->kind == EL_DETAILS);
+    assert(strcmp(child->text, "Hijo") == 0);
+    int child_id = child->id;
+    int crow = -1;
+    for (int r = 0; r < vt->rows; r++) {
+        if (line_id_at(vt, r) == child->line_id) { crow = r; break; }
+    }
+    assert(crow >= 1);
+    assert(vt_element_click(vt, crow, 0, 0));
+    child = find_element(vt, child_id);
+    assert(child != NULL && child->value == 1 && child->max == 2);
+    vt->force_redraw = true;
+    const char* frame = vt_render(vt);
+    assert(strstr(frame, "dentro") != NULL && strstr(frame, "mas") != NULL);
+    // Plegar el padre desactiva y retira también las líneas del hijo.
+    assert(vt_element_click(vt, 0, 0, 0));
+    d = find_element(vt, 1);
+    assert(d->value == 0 && d->max == 0);
+    assert(find_element(vt, child_id) == NULL);
+
+    // Details cuyo ancla ya solo vive en el historial: se despliega en su
+    // sitio conservando el scrollback (sin saltar al final).
+    vt = make_vt(6, 40);
+    vt_feed(vt, "\x1b]9913;2;Hist;a~b\x07", strlen("\x1b]9913;2;Hist;a~b\x07"));
+    vt_feed(vt, "\x1b[6;1H", 6);
+    for (int i = 0; i < 8; i++) vt_feed(vt, "\n", 1);
+    VtMark* h = find_element(vt, 2);
+    assert(h != NULL && vt->hist_count == 8);
+    vt_scroll(vt, 8);
+    assert(vt->view == 8);
+    int hrow = -1;
+    for (int r = 0; r < vt->rows; r++) {
+        if (line_id_at(vt, r) == h->line_id) { hrow = r; break; }
+    }
+    assert(hrow == 0);
+    assert(vt_element_click(vt, hrow, 0, 0));
+    h = find_element(vt, 2);
+    assert(h->value == 1 && h->max == 2);
+    assert(vt->hist_count == 10 && vt->view != 0);
+    vt->force_redraw = true;
+    frame = vt_render(vt);
+    assert(strstr(frame, "a") != NULL && strstr(frame, "b") != NULL);
+    // Volver a plegar en el historial.
+    assert(vt_element_click(vt, 0, 0, 0));
+    h = find_element(vt, 2);
+    assert(h->value == 0 && h->max == 0 && vt->hist_count == 8);
+    assert(vt->view != 0);
+    vt_deinit(vt);
+    puts("nested and history details OK");
+}
+
 int main(void) {
     test_plain_text();
     test_color_fidelity();
@@ -1921,6 +2286,12 @@ int main(void) {
     test_graphtoggle_action();
     test_video_playback();
     test_horizontal_offset();
+    test_geometry_clipping_and_diag();
+    test_dynamic_marks_and_expulsion();
+    test_cpu_invisible_components();
+    test_resize_reflow();
+    test_slider_drag_list_table_tabs();
+    test_nested_and_history_details();
     puts("markterm vt OK");
     return 0;
 }

@@ -868,9 +868,9 @@ void finish_osc(Vt* vt) {
             vt->dirty = true;
         }
     } else if (strncmp(vt->osc, "9917;", 5) == 0) {
-        // tabs: id;tab1|tab2|...;body1|body2|...;active
-        char* f[5];
-        int n = osc_fields(vt->osc + 5, f, 5);
+        // tabs: id;tab1|tab2|...;body1|body2|...;active[;base_grupo]
+        char* f[6];
+        int n = osc_fields(vt->osc + 5, f, 6);
         VtMark* m = find_element(vt, n > 1 ? atoi(f[0]) : 0);
         if (m == NULL || m->kind != EL_TABS)
             m = alloc_element(vt, EL_TABS, n > 1 ? atoi(f[0]) : 0);
@@ -881,6 +881,7 @@ void finish_osc(Vt* vt) {
             memcpy(m->body, f[2], len);
             m->body[len] = '\0';
             m->value = n > 3 ? atoi(f[3]) : 0;
+            m->group_base = n > 4 ? atoi(f[4]) : 0;
             mark_dirty_for_line(vt, m->line_id);
             vt->dirty = true;
         }
@@ -924,8 +925,11 @@ void finish_osc(Vt* vt) {
             size_t len = strlen(joined);
             memcpy(m->body, joined, len + 1);
             m->value = 0;
-            mark_dirty_for_line(vt, m->line_id);
-            vt->dirty = true;
+            if (strchr(m->body, '~') != NULL) table_relayout(vt, m);
+            else {
+                mark_dirty_for_line(vt, m->line_id);
+                vt->dirty = true;
+            }
         }
     } else if (strncmp(vt->osc, "9920;", 5) == 0) {
         // slider: id;label;value;max
@@ -1101,7 +1105,7 @@ void vt_tick(Vt* vt) {
             vt->dirty = true;
         }
     }
-    for (int i = 0; i < VT_MAX_MARKS; i++) {
+    for (int i = 0; i < vt->marks_cap; i++) {
         VtMark* m = &vt->marks[i];
         if (!m->active || !group_visible(vt, m)) continue;
         if (m->kind == EL_SPINNER) {

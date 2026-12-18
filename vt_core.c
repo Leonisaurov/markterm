@@ -274,6 +274,11 @@ void vt_init(Vt* vt, int rows, int cols) {
     size_t render_cap = vt->render_cap;
     char* graphics_buf = vt->graphics_buf;
     size_t graphics_cap = vt->graphics_cap;
+    if (vt->marks != NULL && vt->marks_cap > 0) {
+        for (int i = 0; i < vt->marks_cap; i++) free(vt->marks[i].image_pixels);
+        free(vt->marks);
+        free(vt->image_slots);
+    }
     memset(vt, 0, sizeof(*vt));
     vt->render_buf = render_buf;
     vt->render_cap = render_cap;
@@ -300,6 +305,17 @@ void vt_init(Vt* vt, int rows, int cols) {
     vt->edit_id = 0;
     vt->focus_index = -1;
     vt->focus_mode = false;
+    vt->drag_id = 0;
+    vt->marks_cap = VT_MAX_MARKS;
+    vt->marks = calloc((size_t)vt->marks_cap, sizeof(VtMark));
+    vt->image_slots = calloc((size_t)vt->marks_cap, sizeof(VtImageSlot));
+    if (vt->marks == NULL || vt->image_slots == NULL) {
+        free(vt->marks);
+        free(vt->image_slots);
+        vt->marks = NULL;
+        vt->image_slots = NULL;
+        vt->marks_cap = 0;
+    }
     vt->spawn_count = 0;
     for (int i = 0; i < VT_MAX_SPAWN_FDS; i++) vt->spawn_fds[i] = -1;
     for (int i = 0; i < VT_MAX_VIDEOS; i++) vt->videos[i].fd = -1;
@@ -321,10 +337,15 @@ void vt_deinit(Vt* vt) {
         if (vt->spawn_fds[i] >= 0) { close(vt->spawn_fds[i]); vt->spawn_fds[i] = -1; }
     }
     vt->spawn_count = 0;
-    for (int i = 0; i < VT_MAX_MARKS; i++) {
+    for (int i = 0; i < vt->marks_cap; i++) {
         free(vt->marks[i].image_pixels);
         vt->marks[i].image_pixels = NULL;
     }
+    free(vt->marks);
+    vt->marks = NULL;
+    free(vt->image_slots);
+    vt->image_slots = NULL;
+    vt->marks_cap = 0;
     free(vt->render_buf);
     vt->render_buf = NULL;
     vt->render_len = 0;
@@ -336,18 +357,54 @@ void vt_deinit(Vt* vt) {
 
 void vt_resize(Vt* vt, int rows, int cols) {
     if (rows <= 0 || rows > VT_MAX_ROWS || cols <= 0 || cols > VT_MAX_COLS) return;
+    int old_rows = vt->rows;
     vt->dirty = true;
     vt->force_redraw = true;
+
+    // Redistribución vertical: al encoger, las filas superiores pasan al
+    // historial (se conserva el prompt abajo); al crecer se añaden filas
+    // limpias al final. La pantalla alternativa no tiene scrollback.
+    if (!vt->in_alt && rows < old_rows) {
+        int drop = old_rows - rows;
+        for (int n = 0; n < drop; n++) {
+            memcpy(vt->history[vt->hist_head], vt->cells[0],
+                   (size_t)vt->cols * sizeof(VtCell));
+            vt->history_line_ids[vt->hist_head] = vt->line_ids[0];
+            vt->hist_head = (vt->hist_head + 1) % VT_SCROLLBACK;
+            if (vt->hist_count < VT_SCROLLBACK) vt->hist_count++;
+            for (int r = 0; r < old_rows - 1; r++) {
+                memcpy(vt->cells[r], vt->cells[r + 1],
+                       (size_t)vt->cols * sizeof(VtCell));
+                vt->line_ids[r] = vt->line_ids[r + 1];
+                vt->event_start[r] = vt->event_start[r + 1];
+                vt->event_line[r] = vt->event_line[r + 1];
+            }
+            if (vt->cy > 0) vt->cy--;
+            for (int i = 0; i < vt->marks_cap; i++) {
+                if (vt->marks[i].active && vt->marks[i].row > 0)
+                    vt->marks[i].row--;
+            }
+        }
+    } else if (!vt->in_alt && rows > old_rows) {
+        for (int r = old_rows; r < rows; r++) {
+            for (int c = 0; c < cols; c++) clear_cell(&vt->cells[r][c]);
+            vt->line_ids[r] = vt->next_line_id++;
+            vt->event_start[r] = -1;
+            vt->event_line[r] = -1;
+        }
+    }
+
     vt->rows = rows;
     vt->cols = cols;
     if (vt->cx >= cols) vt->cx = cols - 1;
     if (vt->cy >= rows) vt->cy = rows - 1;
     if (vt->bottom >= rows || vt->bottom < vt->top) vt->bottom = rows - 1;
-    for (int i = 0; i < VT_MAX_MARKS; i++) {
-        if (vt->marks[i].active && vt->marks[i].row >= rows) {
-            vt->marks[i].row = rows - 1;
-        }
+    for (int i = 0; i < vt->marks_cap; i++) {
+        if (!vt->marks[i].active) continue;
+        if (vt->marks[i].row >= rows) vt->marks[i].row = rows - 1;
+        if (vt->marks[i].x >= cols) vt->marks[i].x = cols - 1;
     }
+    vt_sweep_expelled(vt);
 }
 
 VtCell* current(Vt* vt) {
@@ -382,7 +439,7 @@ int insert_blank_lines(Vt* vt, int at, int count) {
     }
     if (vt->cy > at) vt->cy += count;
     if (vt->cy >= vt->rows) vt->cy = vt->rows - 1;
-    for (int i = 0; i < VT_MAX_MARKS; i++) {
+    for (int i = 0; i < vt->marks_cap; i++) {
         VtMark* m = &vt->marks[i];
         if (m->active && m->row > at) m->row += count;
     }
@@ -410,7 +467,7 @@ int delete_lines(Vt* vt, int at, int count) {
         vt->event_line[r] = -1;
     }
     if (vt->cy > at + count) vt->cy -= count;
-    for (int i = 0; i < VT_MAX_MARKS; i++) {
+    for (int i = 0; i < vt->marks_cap; i++) {
         VtMark* m = &vt->marks[i];
         if (m->active && m->row > at + count) m->row -= count;
     }
@@ -463,7 +520,7 @@ void scroll_region(Vt* vt, int count, bool up) {
 
         // Marks are attached to line_id, not to a screen row: keep them
         // active so they reappear when their line is visible in scrollback.
-        for (int m = 0; m < VT_MAX_MARKS; m++) {
+        for (int m = 0; m < vt->marks_cap; m++) {
             VtMark* mark = &vt->marks[m];
             if (!mark->active) continue;
             mark->row += up ? -1 : 1;
@@ -471,6 +528,10 @@ void scroll_region(Vt* vt, int count, bool up) {
             if (mark->row >= vt->rows) mark->row = vt->rows - 1;
         }
     }
+    // Las líneas que salieron del anillo de scrollback ya no existen: sus
+    // componentes se expulsan y liberan recursos en vez de quedar invisibles
+    // ocupando una entrada para siempre.
+    vt_sweep_expelled(vt);
 }
 
 void index_down(Vt* vt) {

@@ -14,7 +14,7 @@
 #define VT_MARK_TEXT 512
 #define VT_SPARK_MAX 32
 #define VT_LIST_MAX_ROWS 12
-#define VT_MAX_MARKS 64
+#define VT_MAX_MARKS 64  /* capacidad inicial (crece con vt_reserve_marks) */
 #define VT_MAX_SPAWN_FDS 8
 #define VT_PATH_MAX 512
 #define VT_MAX_VIDEOS 4
@@ -80,7 +80,7 @@ typedef struct {
     unsigned int placement_id;  /* id de colocación emparejado con image_id */
     unsigned int serial;        /* image_serial de la imagen transmitida */
     int row, col, cols, rows;   /* última colocación conocida */
-    int src_x, src_y;           /* recorte fuente de la última colocación */
+    int src_x, src_y, src_w, src_h; /* recorte fuente de la última colocación */
     bool placed;
 } VtImageSlot;
 
@@ -168,6 +168,9 @@ typedef struct {
     int image_cols, image_rows;
     uint8_t* image_pixels;      /* owned; VT_IMAGE_MAX_BYTES como máximo */
     unsigned int image_serial;  /* sube en cada carga válida (gráficos nativos) */
+    int group_base;             /* primer grupo de un <tabs> (0 -> i+1) */
+    int parent_id;              /* <details> anidado: id del padre (0 = ninguno) */
+    bool expelled;              /* expulsado del scrollback: recursos liberados */
     VtStyle style;   /* colors/attributes chosen by the host (OSC 9932/9933) */
 } VtMark;
 
@@ -178,6 +181,19 @@ static inline int vt_image_cells_x(const VtMark* m) {
 static inline int vt_image_cells_y(const VtMark* m) {
     return m->image_rows > 0 ? m->image_rows : (m->image_h + 1) / 2;
 }
+
+/* Geometría efectiva y única de un elemento sobre la rejilla. La calcula
+ * vt_element_geometry() y la comparten render unicode, kitty, clipping,
+ * interacción, scrollback, redimensionado y vt_dump_json(). */
+typedef struct {
+    bool visible;       /* queda al menos una celda visible */
+    int anchor;         /* fila del ancla relativa al viewport (puede ser <0) */
+    int top, left;      /* esquina visible clampada a la pantalla */
+    int rows, cols;     /* celdas visibles reales */
+    int full_rows, full_cols; /* caja reservada completa */
+    int src_x, src_y, src_w, src_h; /* rectángulo fuente en píxeles (imágenes) */
+    bool clipped_top, clipped_left, clipped_right, clipped_bottom;
+} VtGeom;
 
 typedef struct Vt {
     VtCell cells[VT_MAX_ROWS][VT_MAX_COLS];
@@ -200,6 +216,7 @@ typedef struct Vt {
     bool origin;
     bool title_dirty;
     bool dirty_rows[VT_MAX_ROWS];
+    bool diag_geometry; /* MARKTERM_DIAG_GEOMETRY=1: geometría en el volcado */
     int event_start[VT_MAX_ROWS];
     int event_line[VT_MAX_ROWS];
     unsigned int mouse_modes;
@@ -219,7 +236,11 @@ typedef struct Vt {
     uint16_t attr;
     char title[256];
     int default_cps;
-    VtMark marks[VT_MAX_MARKS];
+    /* Componentes en heap: crecen bajo demanda sin tope fijo de 64. */
+    VtMark* marks;
+    int marks_cap;
+    int drag_id;        /* slider siendo arrastrado (0 = ninguno) */
+    bool drag_changed;  /* el arrastre movió el valor: ejecutar acción al soltar */
 
     /* Modal input elements (<input>/<dialog>) */
     bool modal_active;
@@ -268,7 +289,7 @@ typedef struct Vt {
     /* Native image protocol (kitty graphics) state. */
     int graphics_mode;              /* VT_GRAPHICS_* */
     unsigned int graphics_next_id;  /* ids 1..2^32-1 para el host */
-    VtImageSlot image_slots[VT_MAX_MARKS];
+    VtImageSlot* image_slots;       /* paralelo a marks (marks_cap entradas) */
     bool graphics_reset;            /* el último frame emitió CSI 2J */
     char* graphics_buf;             /* salida APC reutilizada entre frames */
     size_t graphics_cap;
@@ -326,6 +347,10 @@ void vt_collect_spawn_fds(Vt* vt, int* fds, int* count, int max);
 void vt_drain_spawn_fds(Vt* vt);
 unsigned int vt_mouse_modes(const Vt* vt);
 bool vt_has_active_marks(const Vt* vt);
+bool vt_needs_tick(const Vt* vt);
+bool vt_element_drag(Vt* vt, int row, int col);
+void vt_element_mouse_release(Vt* vt);
+bool vt_element_scroll_at(Vt* vt, int row, int col, int delta);
 bool vt_take_clipboard(Vt* vt, char* out, size_t cap);
 
 /* Native image protocol: detecta el host y emite/borra las imágenes. */
@@ -343,6 +368,7 @@ void vt_focus_toggle(Vt* vt);
 bool vt_focus_step(Vt* vt, int delta);
 bool vt_focus_activate(Vt* vt);
 void vt_focus_clear(Vt* vt);
+VtGeom vt_element_geometry(Vt* vt, const VtMark* m);
 int vt_element_at(const Vt* vt, int row, int col);
 bool vt_element_is_edit(const Vt* vt, int row, int col);
 bool vt_element_click(Vt* vt, int row, int col, int button);

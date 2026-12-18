@@ -272,9 +272,22 @@ static void process_input(Input* in, unsigned char c, Vt* v,
             bool wheel_down = c == 'M' && strncmp(in->seq, "\x1b[<65", 5) == 0;
             bool x10_mouse = c == 'M' && strcmp(in->seq, "\x1b[M") == 0;
 
-            if (page_up || wheel_up) vt_scroll(v, 5);
-            else if (page_down || wheel_down) vt_scroll(v, -5);
-            else if (x10_mouse) {
+            bool consumed_scroll = false;
+            if (wheel_up && strncmp(in->seq, "\x1b[<", 3) == 0 &&
+                sscanf(in->seq + 3, "%*d;%d;%d", &in->mouse_col, &in->mouse_row) == 2) {
+                consumed_scroll = vt_element_scroll_at(
+                    v, in->mouse_row - 1, in->mouse_col - 1, 5);
+            }
+            if (page_up || (wheel_up && !consumed_scroll)) {
+                vt_scroll(v, 5);
+            } else if (page_down || wheel_down) {
+                bool consumed = false;
+                int col = 0, row = 0;
+                if (wheel_down && strncmp(in->seq, "\x1b[<", 3) == 0 &&
+                    sscanf(in->seq + 3, "%*d;%d;%d", &col, &row) == 2)
+                    consumed = vt_element_scroll_at(v, row - 1, col - 1, -5);
+                if (!consumed) vt_scroll(v, -5);
+            } else if (x10_mouse) {
                 in->mouse_bytes = 3;
                 in->mouse_forward =
                     (vt_mouse_modes(v) &
@@ -285,13 +298,17 @@ static void process_input(Input* in, unsigned char c, Vt* v,
             } else if (c == 'M' && strncmp(in->seq, "\x1b[<", 3) == 0) {
                 int button = 0, col = 0, row = 0;
                 sscanf(in->seq + 3, "%d;%d;%d", &button, &col, &row);
-                if (vt_element_click(v, row - 1, col - 1, button)) {
+                if ((button & 32) && (button & 3) == 0 &&
+                    vt_element_drag(v, row - 1, col - 1)) {
+                    // Arrastre de un slider: no se reenvía al hijo.
+                } else if (vt_element_click(v, row - 1, col - 1, button)) {
                     // Element consumed the click; no mouse report to the child.
                 } else {
                     forward_mouse(v, in->seq, in->len, -1, forward, forward_len);
                 }
             } else if (c == 'm' && strncmp(in->seq, "\x1b[<", 3) == 0) {
                 // X10 has no release bit distinction: translate as button 3.
+                vt_element_mouse_release(v);
                 forward_mouse(v, in->seq, in->len, 3, forward, forward_len);
             } else {
                 vt_snap_to_bottom(v);
@@ -375,8 +392,9 @@ static bool write_host(const char* data, size_t len) {
 // anfitrión vuelve a manejar el ratón y se puede seleccionar texto.
 static void toggle_mouse_capture(void) {
     mouse_capture = !mouse_capture;
-    const char* seq = mouse_capture ? "\x1b[?1000h\x1b[?1006h"
-                                    : "\x1b[?1000l\x1b[?1006l";
+    const char* seq = mouse_capture
+        ? "\x1b[?1000h\x1b[?1002h\x1b[?1006h"
+        : "\x1b[?1000l\x1b[?1002l\x1b[?1006l";
     (void)write_host(seq, strlen(seq));
 }
 
@@ -585,6 +603,11 @@ int main(int argc, char** argv) {
 
     // Element events are off by default so clicks and dialog answers do not
     // print anything on the terminal. Opt in with MARKTERM_EVENTS=1.
+    const char* diag_env = getenv("MARKTERM_DIAG_GEOMETRY");
+    if (diag_env != NULL && diag_env[0] != '\0' && strcmp(diag_env, "0") != 0) {
+        vt.diag_geometry = true;
+    }
+
     const char* events_env = getenv("MARKTERM_EVENTS");
     if (events_env != NULL &&
         (strcmp(events_env, "1") == 0 || strcmp(events_env, "true") == 0 ||
@@ -606,8 +629,9 @@ int main(int argc, char** argv) {
     // its own scrollback. SGR (1006) is the modern, unambiguous format.
     const char* no_mouse = getenv("MARKTERM_NO_MOUSE");
     if (no_mouse != NULL && strcmp(no_mouse, "1") == 0) mouse_capture = false;
-    const char* mouse_on = mouse_capture ? "\x1b[?1000h\x1b[?1006h\x1b[?7l"
-                                         : "\x1b[?7l";
+    const char* mouse_on = mouse_capture
+        ? "\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?7l"
+        : "\x1b[?7l";
     (void)write_host(mouse_on, strlen(mouse_on));
     const char* enter = "\x1b[?1049h\x1b[2J\x1b[H";
     (void)write_host(enter, strlen(enter));
@@ -661,7 +685,7 @@ int main(int argc, char** argv) {
         // No animation: sleep until real input arrives instead of waking
         // 40 times a second. With active marks, wake exactly at the next tick.
         int wait_ms = 1000;
-        if (vt_has_active_marks(&vt)) {
+        if (vt_needs_tick(&vt)) {
             long long until = next_tick - monotonic_ms();
             wait_ms = until < 0 ? 0 : (int)until;
             if (wait_ms > 25) wait_ms = 25;
@@ -791,8 +815,9 @@ int main(int argc, char** argv) {
     // Leave the alternate screen and give the host its cursor back exactly
     // where it was, visible, with default attributes.
     vt_graphics_clear(&vt, graphics_host_write, NULL);
-    const char* mouse_off = mouse_capture ? "\x1b[?7h\x1b[?1000l\x1b[?1006l"
-                                          : "\x1b[?7h";
+    const char* mouse_off = mouse_capture
+        ? "\x1b[?7h\x1b[?1000l\x1b[?1002l\x1b[?1006l"
+        : "\x1b[?7h";
     (void)write_host(mouse_off, strlen(mouse_off));
     const char* leave = "\x1b[?1049l\x1b[0m\x1b[u\x1b[?25h";
     (void)write_host(leave, strlen(leave));

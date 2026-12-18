@@ -91,7 +91,7 @@ static void style_cell(const VtStyle* style, VtCell* cell, uint16_t base) {
 // El foco se dibuja subrayado y en negrita: reverse no se ve cuando el
 // elemento usa los colores por defecto del tema.
 static void focus_style(const Vt* vt, const VtMark* m, VtCell* cell) {
-    if (vt->focus_mode && vt->focus_index >= 0 &&
+    if (vt->focus_mode && vt->focus_index >= 0 && vt->focus_index < vt->marks_cap &&
         m == &vt->marks[vt->focus_index]) {
         cell->attr |= VT_ATTR_UNDER | VT_ATTR_BOLD;
     }
@@ -333,8 +333,9 @@ static void build_toast(Vt* vt) {
     }
 }
 
-static VtCell rendered_cell(Vt* vt, int r, int c, uint64_t mark_mask,
-                            uint64_t image_mask) {
+static VtCell rendered_cell(Vt* vt, int r, int c,
+                            const uint64_t* mark_words,
+                            const uint64_t* image_words, int words) {
     VtCell cell;
     VtCell* row = row_at(vt, r);
     if (row == NULL) clear_cell(&cell);
@@ -381,11 +382,20 @@ static VtCell rendered_cell(Vt* vt, int r, int c, uint64_t mark_mask,
     }
 
     // Non-VT elements follow their line_id, including into the scrollback.
-    if (mark_mask == 0 && image_mask == 0) return cell;
-    uint64_t mask = mark_mask;
+    bool has_mark = false, has_image = false;
+    for (int w = 0; w < words; w++) {
+        if (mark_words[w] != 0) has_mark = true;
+        if (image_words[w] != 0) has_image = true;
+    }
+    if (!has_mark && !has_image) return cell;
+    if (has_mark) {
+    for (int w = 0; w < words; w++) {
+    uint64_t mask = mark_words[w];
     while (mask != 0) {
-        int i = __builtin_ctzll(mask);
+        int bit = __builtin_ctzll(mask);
         mask &= mask - 1;
+        int i = w * 64 + bit;
+        if (i >= vt->marks_cap) continue;
         VtMark* m = &vt->marks[i];
         if (!group_visible(vt, m)) continue;
 
@@ -514,7 +524,7 @@ static VtCell rendered_cell(Vt* vt, int r, int c, uint64_t mark_mask,
                 style |= VT_ATTR_UNDER;
                 break;
             case EL_BUTTON: {
-                char box[VT_MARK_TEXT];
+                char box[VT_MARK_TEXT + 8];
                 snprintf(box, sizeof(box), "[ %s ]", m->text);
                 int count = decode_utf8(box, glyphs, VT_MARK_TEXT);
                 if (ec >= count) continue;
@@ -523,7 +533,7 @@ static VtCell rendered_cell(Vt* vt, int r, int c, uint64_t mark_mask,
                 break;
             }
             case EL_DETAILS: {
-                char line[VT_MARK_TEXT];
+                char line[VT_MARK_TEXT + 8];
                 snprintf(line, sizeof(line), "%c %s",
                          m->value ? 'v' : '>', m->text);
                 int count = decode_utf8(line, glyphs, VT_MARK_TEXT);
@@ -602,25 +612,31 @@ static VtCell rendered_cell(Vt* vt, int r, int c, uint64_t mark_mask,
             case EL_TABLE: {
                 char line[VT_MARK_TEXT];
                 size_t n = 0;
-                char field[VT_MARK_TEXT];
                 buf_add(line, &n, sizeof(line), m->text);
-                buf_add(line, &n, sizeof(line), "  ");
-                const char* part = m->body;
-                for (int trow = 0; part != NULL && *part != '\0'; trow++) {
-                    const char* end = strchr(part, ';');
-                    size_t len = end != NULL ? (size_t)(end - part) : strlen(part);
-                    int begin = decode_utf8(line, NULL, 0);
-                    buf_add(line, &n, sizeof(line), trow == m->value ? "> " : "  ");
-                    for (size_t k = 0; k < len; k++)
-                        buf_ch(line, &n, sizeof(line), part[k]);
+                if (m->max > 0 || strchr(m->body, '~') != NULL) {
+                    // Tabla multilínea: las filas son texto VT bajo la cabecera.
+                    buf_add(line, &n, sizeof(line), "  v");
+                } else {
                     buf_add(line, &n, sizeof(line), "  ");
-                    if (trow == m->value) {
-                        focus_from = begin;
-                        focus_to = decode_utf8(line, NULL, 0);
+                    const char* part = m->body;
+                    for (int trow = 0; part != NULL && *part != '\0'; trow++) {
+                        const char* semi = strchr(part, ';');
+                        const char* tilde = strchr(part, '~');
+                        const char* end = semi == NULL ? tilde
+                            : (tilde == NULL || semi < tilde ? semi : tilde);
+                        size_t len = end != NULL ? (size_t)(end - part) : strlen(part);
+                        int begin = decode_utf8(line, NULL, 0);
+                        buf_add(line, &n, sizeof(line), trow == m->value ? "> " : "  ");
+                        for (size_t k = 0; k < len; k++)
+                            buf_ch(line, &n, sizeof(line), part[k]);
+                        buf_add(line, &n, sizeof(line), "  ");
+                        if (trow == m->value) {
+                            focus_from = begin;
+                            focus_to = decode_utf8(line, NULL, 0);
+                        }
+                        part = end != NULL ? end + 1 : NULL;
                     }
-                    part = end != NULL ? end + 1 : NULL;
                 }
-                (void)field;
                 local_style.mask &= (uint8_t)~VT_STYLE_BG;
                 effective = &local_style;
                 int count = decode_utf8(line, glyphs, VT_MARK_TEXT);
@@ -738,9 +754,16 @@ static VtCell rendered_cell(Vt* vt, int r, int c, uint64_t mark_mask,
         }
         focus_style(vt, m, &cell);
     }
-    if (image_mask != 0) {
-        for (int i = VT_MAX_MARKS - 1; i >= 0; i--) {
-            if ((image_mask & ((uint64_t)1 << i)) == 0) continue;
+    }
+    }
+    if (has_image) {
+        for (int w = words - 1; w >= 0; w--) {
+        uint64_t mask = image_words[w];
+        while (mask != 0) {
+            int bit = 63 - __builtin_clzll(mask);
+            mask &= ~((uint64_t)1 << bit);
+            int i = w * 64 + bit;
+            if (i >= vt->marks_cap) continue;
             VtMark* m = &vt->marks[i];
             int gx = vt_image_cells_x(m), gy = vt_image_cells_y(m);
             int lr = r - m->row;
@@ -774,6 +797,7 @@ static VtCell rendered_cell(Vt* vt, int r, int c, uint64_t mark_mask,
             cell.fg_color = VT_COLOR_SET_RGB;
             cell.bg_color = VT_COLOR_SET_RGB;
             return cell;
+        }
         }
     }
     if (vt->modal_h > 0) cell.attr |= VT_ATTR_FAINT;  // backdrop atenuado
@@ -811,27 +835,34 @@ const char* vt_render(Vt* vt) {
     // Precompute rows that can be overlaid, so the hot per-cell loop never
     // scans the mark table when no mark is on that row. Las imágenes ocupan
     // varias filas y se dibujan después de los elementos de una línea.
-    uint64_t mark_mask[VT_MAX_ROWS];
-    uint64_t image_mask[VT_MAX_ROWS];
-    memset(mark_mask, 0, sizeof(mark_mask));
-    memset(image_mask, 0, sizeof(image_mask));
-    for (int i = 0; i < VT_MAX_MARKS; i++) {
+    int words = vt->marks_cap > 0 ? (vt->marks_cap + 63) / 64 : 1;
+    size_t mask_cells = (size_t)vt->rows * (size_t)words;
+    uint64_t* mark_mask = calloc(mask_cells, sizeof(uint64_t));
+    uint64_t* image_mask = calloc(mask_cells, sizeof(uint64_t));
+    if (mark_mask == NULL || image_mask == NULL) {
+        free(mark_mask);
+        free(image_mask);
+        vt->dirty = false;
+        return "";
+    }
+    for (int i = 0; i < vt->marks_cap; i++) {
         VtMark* m = &vt->marks[i];
         if (!m->active || !group_visible(vt, m)) continue;
         int top = mark_visible_top(vt, m);
         m->row = top;
+        int w = i / 64, bit = i % 64;
         if (m->kind == EL_IMAGE) {
-            if (top == INT_MIN) continue;
-            int start = top < 0 ? 0 : top;
-            int rows = vt_image_cells_y(m);
-            int end = top + rows;
+            VtGeom g = vt_element_geometry(vt, m);
+            if (!g.visible) continue;
+            int end = g.top + g.rows;
             if (end > vt->rows) end = vt->rows;
-            for (int r = start; r < end; r++)
-                image_mask[r] |= (uint64_t)1 << i;
+            for (int r = g.top; r < end; r++)
+                image_mask[(size_t)r * (size_t)words + (size_t)w] |=
+                    (uint64_t)1 << bit;
             continue;
         }
         if (top < 0 || top >= vt->rows) continue;
-        mark_mask[top] |= (uint64_t)1 << i;
+        mark_mask[(size_t)top * (size_t)words + (size_t)w] |= (uint64_t)1 << bit;
     }
 
     bool wrote_cells = false;
@@ -846,7 +877,10 @@ const char* vt_render(Vt* vt) {
         if (!full && !vt->dirty_rows[r]) continue;
         vt->dirty_rows[r] = false;
         for (int c = 0; c < vt->cols; c++) {
-            VtCell cell = rendered_cell(vt, r, c, mark_mask[r], image_mask[r]);
+            VtCell cell = rendered_cell(vt, r, c,
+                                        &mark_mask[(size_t)r * (size_t)words],
+                                        &image_mask[(size_t)r * (size_t)words],
+                                        words);
             if (!full && cell_equal(&cell, &vt->shadow[r][c])) {
                 in_run = false;
                 continue;
@@ -879,6 +913,9 @@ const char* vt_render(Vt* vt) {
         }
         in_run = false;
     }
+
+    free(mark_mask);
+    free(image_mask);
 
     if (vt->shadow_valid == false) vt->shadow_valid = true;
     if (vt->cursor_visible != vt->cursor_visible_last) {
@@ -966,7 +1003,7 @@ char* vt_dump_json(Vt* vt) {
     build_modal(vt);
     build_toast(vt);
     append(&buf, &len, &cap, "{", 1);
-    char tmp[256];
+    char tmp[512];
     int n = snprintf(tmp, sizeof(tmp),
                      "\"rows\":%d,\"cols\":%d,\"cursor\":{\"x\":%d,\"y\":%d,\"visible\":%s},"
                      "\"view\":%d,\"active_group\":%d,\"theme\":%d,\"modal_active\":%s,\"edit_id\":%d,",
@@ -991,7 +1028,7 @@ char* vt_dump_json(Vt* vt) {
 
     append(&buf, &len, &cap, "\"elements\":[", 12);
     bool first = true;
-    for (int i = 0; i < VT_MAX_MARKS; i++) {
+    for (int i = 0; i < vt->marks_cap; i++) {
         VtMark* m = &vt->marks[i];
         if (!m->active) continue;
         if (!first) append(&buf, &len, &cap, ",", 1);
@@ -1010,31 +1047,61 @@ char* vt_dump_json(Vt* vt) {
         append(&buf, &len, &cap, "\"text\":", 7); json_str(&buf, &len, &cap, m->text);
         append(&buf, &len, &cap, ",\"body\":", 8); json_str(&buf, &len, &cap, m->body);
         append(&buf, &len, &cap, ",\"action\":", 10); json_str(&buf, &len, &cap, m->action);
+        if (vt->diag_geometry) {
+            VtGeom g = vt_element_geometry(vt, m);
+            n = snprintf(tmp, sizeof(tmp),
+                         ",\"geometry\":{\"visible\":%s,\"anchor\":%d,"
+                         "\"top\":%d,\"left\":%d,\"cols\":%d,\"rows\":%d,"
+                         "\"full_cols\":%d,\"full_rows\":%d,"
+                         "\"actual_height\":%d,\"src_x\":%d,\"src_y\":%d,"
+                         "\"src_w\":%d,\"src_h\":%d,"
+                         "\"clipped_top\":%s,\"clipped_left\":%s,"
+                         "\"clipped_right\":%s,\"clipped_bottom\":%s,"
+                         "\"cursor_x\":%d,\"cursor_y\":%d}",
+                         g.visible ? "true" : "false",
+                         g.anchor == INT_MIN ? -9999 : g.anchor,
+                         g.top, g.left, g.cols, g.rows,
+                         g.full_cols, g.full_rows, g.rows,
+                         g.src_x, g.src_y, g.src_w, g.src_h,
+                         g.clipped_top ? "true" : "false",
+                         g.clipped_left ? "true" : "false",
+                         g.clipped_right ? "true" : "false",
+                         g.clipped_bottom ? "true" : "false",
+                         vt->cx, vt->cy);
+            if (n > 0) append(&buf, &len, &cap, tmp, (size_t)n);
+        }
         append(&buf, &len, &cap, "}", 1);
     }
     append(&buf, &len, &cap, "],\"rows_data\":[", 15);
 
-    uint64_t mark_mask[VT_MAX_ROWS];
-    uint64_t image_mask[VT_MAX_ROWS];
-    memset(mark_mask, 0, sizeof(mark_mask));
-    memset(image_mask, 0, sizeof(image_mask));
-    for (int i = 0; i < VT_MAX_MARKS; i++) {
+    int words = vt->marks_cap > 0 ? (vt->marks_cap + 63) / 64 : 1;
+    size_t mask_cells = (size_t)vt->rows * (size_t)words;
+    uint64_t* mark_mask = calloc(mask_cells, sizeof(uint64_t));
+    uint64_t* image_mask = calloc(mask_cells, sizeof(uint64_t));
+    if (mark_mask == NULL || image_mask == NULL) {
+        free(mark_mask);
+        free(image_mask);
+        free(buf);
+        return NULL;
+    }
+    for (int i = 0; i < vt->marks_cap; i++) {
         VtMark* m = &vt->marks[i];
         if (!m->active || !group_visible(vt, m)) continue;
         int top = mark_visible_top(vt, m);
         m->row = top;
+        int w = i / 64, bit = i % 64;
         if (m->kind == EL_IMAGE) {
-            if (top == INT_MIN) continue;
-            int start = top < 0 ? 0 : top;
-            int rows = vt_image_cells_y(m);
-            int end = top + rows;
+            VtGeom g = vt_element_geometry(vt, m);
+            if (!g.visible) continue;
+            int end = g.top + g.rows;
             if (end > vt->rows) end = vt->rows;
-            for (int r = start; r < end; r++)
-                image_mask[r] |= (uint64_t)1 << i;
+            for (int r = g.top; r < end; r++)
+                image_mask[(size_t)r * (size_t)words + (size_t)w] |=
+                    (uint64_t)1 << bit;
             continue;
         }
         if (top < 0 || top >= vt->rows) continue;
-        mark_mask[top] |= (uint64_t)1 << i;
+        mark_mask[(size_t)top * (size_t)words + (size_t)w] |= (uint64_t)1 << bit;
     }
     for (int r = 0; r < vt->rows; r++) {
         if (r > 0) append(&buf, &len, &cap, ",", 1);
@@ -1043,7 +1110,10 @@ char* vt_dump_json(Vt* vt) {
         size_t p = 0;
         VtCell rcells[VT_MAX_COLS];
         for (int c = 0; c < vt->cols; c++) {
-            VtCell cell = rendered_cell(vt, r, c, mark_mask[r], image_mask[r]);
+            VtCell cell = rendered_cell(vt, r, c,
+                                        &mark_mask[(size_t)r * (size_t)words],
+                                        &image_mask[(size_t)r * (size_t)words],
+                                        words);
             rcells[c] = cell;
             uint32_t cp = cell.cp ? cell.cp : ' ';
             if (cp < 0x80) line[p++] = (char)cp;
@@ -1069,6 +1139,8 @@ char* vt_dump_json(Vt* vt) {
         append(&buf, &len, &cap, "]}", 2);
     }
     append(&buf, &len, &cap, "]}", 2);
+    free(mark_mask);
+    free(image_mask);
     if (buf == NULL) {
         char* empty = malloc(3);
         if (empty == NULL) return NULL;
@@ -1091,10 +1163,10 @@ uint16_t vt_cell_attr(const Vt* vt, int row, int col) {
 int vt_cursor_x(const Vt* vt) { return vt->cx; }
 int vt_cursor_y(const Vt* vt) { return vt->cy; }
 bool vt_mark_active(const Vt* vt, int index) {
-    return index >= 0 && index < VT_MAX_MARKS && vt->marks[index].active;
+    return index >= 0 && index < vt->marks_cap && vt->marks[index].active;
 }
 int vt_mark_row(const Vt* vt, int index) {
-    return index >= 0 && index < VT_MAX_MARKS ? vt->marks[index].row : -1;
+    return index >= 0 && index < vt->marks_cap ? vt->marks[index].row : -1;
 }
 const char* vt_title(const Vt* vt) { return vt->title; }
 bool vt_bracketed_paste(const Vt* vt) { return vt->bracketed_paste; }
