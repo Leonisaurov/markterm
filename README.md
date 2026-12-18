@@ -7,7 +7,10 @@ progress bars, buttons, forms, tables, Unicode `<sparkline>`, truecolor `<image>
 plays real MP4/video files through ffmpeg, among others.
 Elements are anchored to stable lines, survive scrollback, and never modify the
 underlying VT model. Scrollback (`Shift+PgUp`/`PgDn`) and normal terminal
-semantics are preserved; everything else is standard.
+semantics are preserved; everything else is standard. La galería interactiva
+`scripts/markterm-demo-gallery.py` reúne todos los componentes en el flujo
+normal de la shell, sin pantalla completa: los controles siguen vivos y el
+prompt queda disponible debajo.
 
 Supported VT behaviour includes UTF-8 (including wide characters), 8/16-colour
 and 24-bit SGR attributes, cursor movement/save/restore, insert/delete of lines
@@ -49,9 +52,11 @@ python3 tests/render_snapshot.py /tmp/state.json --png /tmp/state.png
 
 `vt_dump_json()` y `--dump-state` exportan estado estructurado (rows, cursor, elementos activos, texto renderizado y celdas `cp/fg/bg/attr`) para inspección, golden tests y artefactos visuales. Con `--dump-state PATH` la sesión sigue viva: `kill -USR1 <pid>` vuelca el estado actual a `PATH` sin cerrarla, y cada nuevo `SIGUSR1` reemplaza el archivo.
 
+Con `MARKTERM_DIAG_GEOMETRY=1` cada elemento activo del dump incluye además un objeto `geometry` con la geometría efectiva compartida: `visible`, `anchor`, `top`, `left`, `cols`, `rows`, `full_cols`, `full_rows`, `actual_height`, `src_x/y/w/h`, `clipped_*`, `cursor_x/y`. Es opcional y permite auditar recortes y colocación Kitty sin asumir una relación píxel/celda.
+
 ## CI
 
-GitHub Actions (`.github/workflows/ci.yml`) ejecuta build, `make lint`, `make test` y `make sanitize` en Ubuntu y macOS.
+GitHub Actions (`.github/workflows/ci.yml`) ejecuta `make lint`, build, `make test`, `make sanitize` y `make snapshot` en Ubuntu y macOS, instalando `ffmpeg`/`ffprobe` para que los E2E de vídeo se ejecuten de verdad.
 
 - `main.c` — bucle principal PTY/host, entrada de ratón/teclado, orquestación.
 - `vt_core.c` — estado VT, buffers, scrollback, SGR, utilidades compartidas.
@@ -60,7 +65,7 @@ GitHub Actions (`.github/workflows/ci.yml`) ejecuta build, `make lint`, `make te
 - `vt_render.c` — render diferencial, composición de overlays y `vt_dump_json`.
 - `vt_internal.h` — interfaz interna compartida entre módulos VT.
 - `vt.h` — API pública y estructuras VT.
-- `scripts/` — demos por elemento y demos compuestas (`*-demo-*.py`, `markterm-gallery.py`, `markterm-stress.py`, `markterm-demo-http.py`).
+- `scripts/` — demos por elemento y demos compuestas (`*-demo-*.py`, `markterm-gallery.py`, `markterm-demo-gallery.py`, `markterm-stress.py`, `markterm-demo-http.py`).
 - `tests/test_vt.c` — tests unitarios del VT.
 - `tests/e2e.py` — E2E sobre PTY; soporta `--dump-state`, volcado en vivo por `SIGUSR1` y snapshots JSON.
 - `tests/render_snapshot.py` — renderiza dumps JSON a texto/PNG.
@@ -109,6 +114,7 @@ $ python3 scripts/markterm-select.py 2 Color 'Rojo|Verde|Azul' 0
 $ python3 scripts/markterm-tabs.py 3 'Uno|Dos' 'texto1|texto2' 0
 $ python3 scripts/markterm-toast.py 4 Aviso 60
 $ python3 scripts/markterm-table.py 5 'Nombre|Edad' 'Ana|30' 'Luis|40'
+$ python3 scripts/markterm-demo-gallery.py   # galería integral en la shell
 $ python3 scripts/markterm-slider.py 6 Volumen 50 100
 $ python3 scripts/markterm-sparkline.py 7 CPU 12,30,24,55,70 100
 $ python3 scripts/markterm-spinner.py 7 Cargando braille
@@ -130,10 +136,12 @@ eventos para depurar, arranca con `MARKTERM_EVENTS=1 ./markterm`.
 
 ### Selección de texto
 
-markterm captura el ratón para que los clics lleguen a los elementos. Para
-seleccionar texto, pulsa **F12**: desactiva la captura (`?1000l/1006l`) y el
-terminal anfitrión vuelve a manejar el ratón; vuelve a pulsar F12 para
-reactivar los clics. También puedes arrancar directamente sin captura:
+markterm captura el ratón para que los clics y el arrastre lleguen a los
+elementos (`1000` + `1002` para movimiento mientras se pulsa + `1006` SGR).
+Para seleccionar texto, pulsa **F12**: desactiva la captura
+(`?1000l/?1002l/?1006l`) y el terminal anfitrión vuelve a manejar el ratón;
+vuelve a pulsar F12 para reactivar los clics. También puedes arrancar
+directamente sin captura:
 
 ```sh
 MARKTERM_NO_MOUSE=1 ./markterm
@@ -178,10 +186,34 @@ menú); al elegir, la cabecera muestra la opción activa. El clic lo abre y
 
 `<list>` es un ListView real: `OSC 9940;<id>;<título>;<item1|item2…>;<índice>[;<filas>] BEL`.
 Inserta filas de texto bajo su cabecera, igual que `<details>`, así que
-scrollean con la pantalla; la ventana es de hasta 12 filas. Clic en una fila
-para seleccionarla (la cabecera refleja la elección) y acciones `list|<id>|<índice>`
-y `listscroll|<id>|<delta>` para controlarlo desde un botón. `scripts/markterm-demo-widgets.py`
-combina menú, lista y spinner.
+scrollean con la pantalla; la ventana es de hasta 12 filas. Tiene scroll
+interno: la rueda del ratón sobre la lista desplaza su ventana sin mover el
+scrollback (y vuelve a consumir el evento si ya está en un extremo). Clic en
+una fila para seleccionarla (la cabecera refleja la elección) y acciones
+`list|<id>|<índice>` y `listscroll|<id>|<delta>` para controlarlo desde un
+botón. `scripts/markterm-demo-widgets.py` combina menú, lista y spinner.
+
+`<tabs>` admite un sexto campo opcional `base_grupo`:
+`OSC 9917;<id>;<tabs>;<bodies>;<índice>;<base> BEL`. Sin él usa los grupos
+`1..N`; con base `B` usa `B..B+N-1`. Así pueden coexistir varias pestañas
+independientes en la misma pantalla (`scripts/markterm-demo-gallery.py`).
+
+`<slider>` se puede arrastrar con el botón pulsado: el evento de movimiento
+SGR actualiza el valor en vivo y solo el botón (o una acción `slider`) decide
+el valor final; al soltar se libera el arrastre.
+
+`<table>` admite filas multilínea: si la especificación de filas contiene `~`
+en vez de `;`, cada fila ocupa una fila VT real (se insertan/eliminan líneas
+como en `<details>`) y se renderiza cabecera + celdas. La acción
+`tablesort|<id>|<columna>` ordena de forma numérica/estable (0 = primera
+columna de datos) y conserva la selección; hacer clic en una fila la
+selecciona directamente.
+
+`<details>` puede anidarse y operar desde el historial: dentro de su cuerpo,
+una línea que empieza por `+ ` define un hijo con sintaxis
+`+ <summary>|<linea1^linea2…>`. Al plegar el padre se pliegan sus hijos; al
+expandir/plegar un `<details>` anclado en scrollback se insertan o borran filas
+en el anillo de historial sin perder la vista ni resetear el scroll.
 
 `<sparkline>` dibuja un historial compacto con bloques Unicode y el último
 valor: `OSC 9936;<id>;<etiqueta>;<v1,v2,...>;<max>[;<unidad>] BEL`. Se actualiza
@@ -258,8 +290,9 @@ Las acciones de un botón pueden encadenarse con `+` (un `+` literal se escribe
 `tab|<id>|<indice>`, `row|<id>|<indice>`, `select|<id>`,
 `imageload|<id>|<ruta>`, `videoset|<idx>|<archivo>|<fps>|<cols>|<filas>`,
 `videostage|<id-image>|<id-barra>|<id-estado>`, `video|<idx>`,
-`videopause`, `videonext`, `videoprev`, `videoseek|<frames>` y
-`toast|<texto>|<ticks>`. markterm las ejecuta internamente, sin scripts
+`videopause`, `videonext`, `videoprev`, `videoseek|<frames>`,
+`tablesort|<id>|<col>`, `list|<id>|<índice>`, `listscroll|<id>|<delta>`
+y `toast|<texto>|<ticks>`. markterm las ejecuta internamente, sin scripts
 escuchando.
 
 Muestras combinadas (ejecutarlas **dentro** de markterm):
@@ -273,6 +306,7 @@ $ python3 scripts/markterm-demo-form.py              # checkbox + select + slide
 $ python3 scripts/markterm-demo-dashboard.py         # tabs + tabla + barra + toast
 $ python3 scripts/markterm-demo-settings.py          # checkboxes encadenados + ajustes
 $ python3 scripts/markterm-demo-unfold.py            # botón crea details; el contenido baja/sube
+$ python3 scripts/markterm-demo-gallery.py           # galería integral en la shell normal
 $ python3 scripts/markterm-demo-app.py               # markterm Studio: app de dos columnas
 $ python3 scripts/markterm-demo-style.py             # Style Lab: paleta y estilos en vivo
 $ python3 scripts/markterm-demo-image.py             # ImageView: Aurora/Oceano con botones
@@ -329,6 +363,29 @@ y los ayudantes usados por las demos (`style`, `style_element`, `THEMES`).
 `<details>` es un bloque real: al desplegar inserta sus líneas justo debajo y
 desplaza todo lo posterior hacia abajo; al plegar lo deshace y todo vuelve
 arriba. Un botón con `details|...` crea el bloque en su propia fila, no al final.
+Los details anidados (`+ hijo|lineas`) se pliegan con su padre y funcionan
+también cuando el ancla está en scrollback.
+
+### Geometría, recorte y CPU
+
+Todos los componentes gráficos (reserva, Kitty, Unicode, clipping, scrollback,
+interacción, dump y resize) usan la misma función `vt_element_geometry()`.
+Calcula la geometría visible común: recorta por los cuatro lados contra la
+pantalla/paneles/altura real del overlay y mapea proporcionalmente el borde de
+celda al píxel (`hidden * W / full_cols`) sin suponer relación píxel/celda. Kitty
+coloca la imagen con esa geometría efectiva (incluido `src_x/y/w/h`) y solo
+redibuja cuando cambia; los vídeos nunca invaden el prompt porque la reserva
+también pasa por la misma geometría.
+
+Los componentes se guardan en heap dinámico (`marks`/`image_slots` crecen x2
+desde 64), por lo que no hay límite de 64. Al salir del anillo de scrollback se
+marcan como expulsados, se desactivan y liberan sus píxeles; ocultarse en un
+panel o en pantalla alternativa no es expulsión y se conserva para volver.
+El reloj solo despierta con animación visible (`vt_needs_tick`): spinners ocultos,
+vídeos pausados o componentes fuera de pantalla no consumen CPU. Al redimensionar
+la terminal se reflujan las filas al historial y se recorta/ajusta la geometría
+sin perder componentes ni el prompt. `MARKTERM_DIAG_GEOMETRY=1` registra la
+geometría efectiva en el dump para diagnóstico.
 
 Ejemplo completo (barra + botón que la sube al hacer clic):
 
