@@ -29,6 +29,8 @@ int history_index(Vt* vt, int row);
 VtCell* row_at(Vt* vt, int row);
 
 void palette256(int idx, uint8_t out[3]);
+/* Convierte un índice ANSI/256 al RGB de instantánea (sin índice en la celda). */
+void palette_index_rgb(int idx, uint8_t out[3]);
 void mark_dirty(Vt* vt, int row);
 void mark_dirty_for_line(Vt* vt, int line_id);
 int split_fields(char* s, char sep, char** out, int max);

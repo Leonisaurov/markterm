@@ -49,7 +49,8 @@ static void test_sgr_colors_and_attributes(void) {
     assert(vt_cell_attr(vt, 0, 0) & VT_ATTR_UNDER);
     assert(!(vt_cell_attr(vt, 0, 0) & VT_ATTR_DEF_FG));
     const char* frame = vt_render(vt);
-    assert(strstr(frame, "\x1b[38;2;205;0;0m") != NULL);
+    // ANSI indexado: se conserva el índice (31) y lo resuelve el anfitrión.
+    assert(strstr(frame, "\x1b[31m") != NULL);
 
     vt_feed(vt, "\x1b[38;2;1;2;3mX", 14);
     frame = vt_render(vt);
@@ -371,7 +372,7 @@ static void test_parity_gaps(void) {
     Vt* vt = make_vt(4, 10);
     vt_feed(vt, "\x1b[38;5;196mA", strlen("\x1b[38;5;196mA"));
     const char* frame = vt_render(vt);
-    assert(strstr(frame, "\x1b[38;2;255;0;0m") != NULL);
+    assert(strstr(frame, "\x1b[38;5;196m") != NULL);
 
     vt = make_vt(4, 10);
     vt_feed(vt, "\x1b[5n", 4);
@@ -389,7 +390,7 @@ static void test_parity_gaps(void) {
     vt = make_vt(4, 10);
     vt_feed(vt, "\x1b[31m\x1b" "7" "\x1b[32m\x1b" "8A", 15);
     frame = vt_render(vt);
-    assert(strstr(frame, "\x1b[38;2;205;0;0m") != NULL);
+    assert(strstr(frame, "\x1b[31m") != NULL);
 
     vt = make_vt(4, 10);
     vt_feed(vt, "\x1b]0;titulo\x07", strlen("\x1b]0;titulo\x07"));
@@ -1731,8 +1732,89 @@ static void test_horizontal_offset(void) {
     puts("horizontal offset OK");
 }
 
+static void test_color_fidelity(void) {
+    // Texto normal: sin color explícito, se delega en el anfitrión (39/49).
+    Vt* vt = make_vt(4, 20);
+    vt_feed(vt, "x", 1);
+    const char* frame = vt_render(vt);
+    assert(strstr(frame, "\x1b[39m") != NULL);
+    assert(strstr(frame, "\x1b[49m") != NULL);
+
+    // ANSI 16: se conserva el índice, no se fija RGB en tiempo de parseo.
+    vt = make_vt(4, 20);
+    vt_feed(vt, "\x1b[1;2;3;31;44mA", strlen("\x1b[1;2;3;31;44mA"));
+    frame = vt_render(vt);
+    assert(strstr(frame, "\x1b[1m") != NULL);
+    assert(strstr(frame, "\x1b[2m") != NULL);
+    assert(strstr(frame, "\x1b[3m") != NULL);
+    assert(strstr(frame, "\x1b[31m") != NULL);
+    assert(strstr(frame, "\x1b[44m") != NULL);
+    assert(VT_COLOR_IS_INDEX(vt->cells[0][0].fg_color));
+    assert(VT_COLOR_INDEX_OF(vt->cells[0][0].fg_color) == 1);
+    assert(VT_COLOR_IS_INDEX(vt->cells[0][0].bg_color));
+    assert(VT_COLOR_INDEX_OF(vt->cells[0][0].bg_color) == 4);
+
+    // Colores brillantes y 256.
+    vt = make_vt(4, 20);
+    vt_feed(vt, "\x1b[91;102mA\x1b[38;5;208;48;5;17mB",
+            strlen("\x1b[91;102mA\x1b[38;5;208;48;5;17mB"));
+    frame = vt_render(vt);
+    assert(strstr(frame, "\x1b[91m") != NULL);
+    assert(strstr(frame, "\x1b[102m") != NULL);
+    assert(strstr(frame, "\x1b[38;5;208m") != NULL);
+    assert(strstr(frame, "\x1b[48;5;17m") != NULL);
+
+    // TrueColor se conserva literal.
+    vt = make_vt(4, 20);
+    vt_feed(vt, "\x1b[38;2;10;20;30;48;2;40;50;60mT",
+            strlen("\x1b[38;2;10;20;30;48;2;40;50;60mT"));
+    frame = vt_render(vt);
+    assert(strstr(frame, "\x1b[38;2;10;20;30m") != NULL);
+    assert(strstr(frame, "\x1b[48;2;40;50;60m") != NULL);
+    assert(vt->cells[0][0].fg_color == VT_COLOR_SET_RGB);
+
+    // Reverse queda como atributo para que el anfitrión lo resuelva con su
+    // propia paleta, y 22 quita negrita/dim.
+    vt = make_vt(4, 20);
+    vt_feed(vt, "\x1b[1;2;7mR\x1b[22mD", strlen("\x1b[1;2;7mR\x1b[22mD"));
+    frame = vt_render(vt);
+    assert(strstr(frame, "\x1b[7m") != NULL);
+    assert(!(vt->cells[0][1].attr & VT_ATTR_BOLD));
+    assert(!(vt->cells[0][1].attr & VT_ATTR_FAINT));
+    assert(vt->cells[0][1].attr & VT_ATTR_REVERSE);
+
+    // 39/49 vuelven al color por defecto tras un color explícito.
+    vt = make_vt(4, 20);
+    vt_feed(vt, "\x1b[31;44mA\x1b[39;49mB", strlen("\x1b[31;44mA\x1b[39;49mB"));
+    assert(vt->cells[0][1].fg_color == VT_COLOR_DEFAULT);
+    assert(vt->cells[0][1].bg_color == VT_COLOR_DEFAULT);
+    frame = vt_render(vt);
+    assert(strstr(frame, "\x1b[31m") != NULL);
+    const char* reset = strstr(frame, "\x1b[39m\x1b[49m");
+    assert(reset != NULL);
+    assert(strstr(reset, "B") != NULL);
+
+    // Temas claro/oscuro: 9930 resuelve los defaults y 0 vuelve a 39/49.
+    vt = make_vt(4, 20);
+    vt_feed(vt, "\x1b]9930;1\x07x", strlen("\x1b]9930;1\x07x"));
+    vt->force_redraw = true;
+    frame = vt_render(vt);
+    assert(strstr(frame, "\x1b[38;2;30;30;35m") != NULL);
+    assert(strstr(frame, "\x1b[48;2;245;245;245m") != NULL);
+    vt_feed(vt, "\x1b]9930;2\x07", strlen("\x1b]9930;2\x07"));
+    frame = vt_render(vt);
+    assert(strstr(frame, "\x1b[38;2;220;220;225m") != NULL);
+    assert(strstr(frame, "\x1b[48;2;18;18;24m") != NULL);
+    vt_feed(vt, "\x1b]9930;0\x07", strlen("\x1b]9930;0\x07"));
+    frame = vt_render(vt);
+    assert(strstr(frame, "\x1b[39m") != NULL);
+    assert(strstr(frame, "\x1b[49m") != NULL);
+    puts("color fidelity OK");
+}
+
 int main(void) {
     test_plain_text();
+    test_color_fidelity();
     test_sgr_colors_and_attributes();
     test_utf8_and_wide();
     test_cursor_and_edit_ops();

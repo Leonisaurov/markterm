@@ -202,6 +202,8 @@ static void csi(Vt* vt, const char* params, char final) {
             vt->saved_x = vt->cx;
             vt->saved_y = vt->cy;
             vt->saved_cell.attr = vt->attr;
+            vt->saved_cell.fg_color = vt->fg_color;
+            vt->saved_cell.bg_color = vt->bg_color;
             memcpy(vt->saved_cell.fg, vt->fg, 3);
             memcpy(vt->saved_cell.bg, vt->bg, 3);
             vt->saved_origin = vt->origin;
@@ -213,6 +215,8 @@ static void csi(Vt* vt, const char* params, char final) {
             vt->cx = vt->saved_x;
             vt->cy = vt->saved_y;
             vt->attr = vt->saved_cell.attr;
+            vt->fg_color = vt->saved_cell.fg_color;
+            vt->bg_color = vt->saved_cell.bg_color;
             memcpy(vt->fg, vt->saved_cell.fg, 3);
             memcpy(vt->bg, vt->saved_cell.bg, 3);
             vt->origin = vt->saved_origin;
@@ -349,6 +353,8 @@ static void esc(Vt* vt, char final) {
             vt->saved_x = vt->cx;
             vt->saved_y = vt->cy;
             vt->saved_cell.attr = vt->attr;
+            vt->saved_cell.fg_color = vt->fg_color;
+            vt->saved_cell.bg_color = vt->bg_color;
             memcpy(vt->saved_cell.fg, vt->fg, 3);
             memcpy(vt->saved_cell.bg, vt->bg, 3);
             vt->saved_origin = vt->origin;
@@ -357,6 +363,8 @@ static void esc(Vt* vt, char final) {
             vt->cx = vt->saved_x;
             vt->cy = vt->saved_y;
             vt->attr = vt->saved_cell.attr;
+            vt->fg_color = vt->saved_cell.fg_color;
+            vt->bg_color = vt->saved_cell.bg_color;
             memcpy(vt->fg, vt->saved_cell.fg, 3);
             memcpy(vt->bg, vt->saved_cell.bg, 3);
             vt->origin = vt->saved_origin;
@@ -648,6 +656,10 @@ void finish_osc(Vt* vt) {
         if (vt->theme != t) {
             vt->theme = t;
             for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
+            /* El tema se aplica al emitir: las celdas no cambian, pero la
+             * salida sí. Fuerza un frame completo para no dejar colores
+             * resueltos con el tema anterior en el shadow diferencial. */
+            vt->force_redraw = true;
             vt->dirty = true;
         }
     } else if (strncmp(vt->osc, "9932;", 5) == 0) {

@@ -4,43 +4,64 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void emit_sgr(Vt* vt, char** buf, size_t* len, size_t* cap,
-                     uint16_t attr, const uint8_t fg[3], const uint8_t bg[3]) {
+/* Emite un solo canal de color. Los colores indexados conservan su índice y
+ * se emiten como SGR 30-37/90-97/38;5;n para que el anfitrión aplique su
+ * propia paleta; el color por defecto usa 39/49 salvo que un tema 9930
+ * (claro=1 u oscuro=2) pida los colores explícitos del tema. */
+static void emit_channel(char** buf, size_t* len, size_t* cap, int is_bg,
+                         uint32_t color, const uint8_t rgb[3], int theme) {
+    static const uint8_t light_fg[3] = {30, 30, 35};
+    static const uint8_t light_bg[3] = {245, 245, 245};
+    static const uint8_t dark_fg[3] = {220, 220, 225};
+    static const uint8_t dark_bg[3] = {18, 18, 24};
+    char tmp[48];
+    if (color == VT_COLOR_DEFAULT) {
+        if (theme == 1 || theme == 2) {
+            const uint8_t* c = is_bg ? (theme == 1 ? light_bg : dark_bg)
+                                     : (theme == 1 ? light_fg : dark_fg);
+            int n = snprintf(tmp, sizeof(tmp),
+                             is_bg ? "\x1b[48;2;%d;%d;%dm"
+                                   : "\x1b[38;2;%d;%d;%dm",
+                             c[0], c[1], c[2]);
+            if (n > 0) append(buf, len, cap, tmp, (size_t)n);
+        } else {
+            append(buf, len, cap, is_bg ? "\x1b[49m" : "\x1b[39m", 5);
+        }
+        return;
+    }
+    if (VT_COLOR_IS_INDEX(color)) {
+        int idx = VT_COLOR_INDEX_OF(color);
+        int n;
+        if (idx < 8)
+            n = snprintf(tmp, sizeof(tmp), "\x1b[%dm", (is_bg ? 40 : 30) + idx);
+        else if (idx < 16)
+            n = snprintf(tmp, sizeof(tmp), "\x1b[%dm", (is_bg ? 100 : 90) + idx - 8);
+        else
+            n = snprintf(tmp, sizeof(tmp),
+                         is_bg ? "\x1b[48;5;%dm" : "\x1b[38;5;%dm", idx);
+        if (n > 0) append(buf, len, cap, tmp, (size_t)n);
+        return;
+    }
+    int n = snprintf(tmp, sizeof(tmp),
+                     is_bg ? "\x1b[48;2;%d;%d;%dm" : "\x1b[38;2;%d;%d;%dm",
+                     rgb[0], rgb[1], rgb[2]);
+    if (n > 0) append(buf, len, cap, tmp, (size_t)n);
+}
+
+static void emit_sgr(char** buf, size_t* len, size_t* cap,
+                     uint16_t attr, uint32_t fg_color, const uint8_t fg[3],
+                     uint32_t bg_color, const uint8_t bg[3], int theme) {
     append(buf, len, cap, "\x1b[0m", 4);
     if (attr & VT_ATTR_BOLD) append(buf, len, cap, "\x1b[1m", 4);
     if (attr & VT_ATTR_FAINT) append(buf, len, cap, "\x1b[2m", 4);
     if (attr & VT_ATTR_ITALIC) append(buf, len, cap, "\x1b[3m", 4);
     if (attr & VT_ATTR_UNDER) append(buf, len, cap, "\x1b[4m", 4);
     if (attr & VT_ATTR_BLINK) append(buf, len, cap, "\x1b[5m", 4);
+    if (attr & VT_ATTR_REVERSE) append(buf, len, cap, "\x1b[7m", 4);
     if (attr & VT_ATTR_HIDDEN) append(buf, len, cap, "\x1b[8m", 4);
     if (attr & VT_ATTR_STRIKE) append(buf, len, cap, "\x1b[9m", 4);
-
-    const uint8_t* f = fg;
-    const uint8_t* b = bg;
-    if (attr & VT_ATTR_REVERSE) { f = bg; b = fg; }
-    static const uint8_t light_fg[3] = {30, 30, 35};
-    static const uint8_t light_bg[3] = {245, 245, 245};
-    static const uint8_t dark_fg[3] = {220, 220, 225};
-    static const uint8_t dark_bg[3] = {18, 18, 24};
-    char tmp[64];
-    if (attr & VT_ATTR_DEF_FG) {
-        if (vt->theme == 1) f = light_fg;
-        else if (vt->theme == 2) f = dark_fg;
-    }
-    if (attr & VT_ATTR_DEF_BG) {
-        if (vt->theme == 1) b = light_bg;
-        else if (vt->theme == 2) b = dark_bg;
-    }
-    if ((attr & VT_ATTR_DEF_FG) && vt->theme == 0) append(buf, len, cap, "\x1b[39m", 5);
-    else {
-        int n = snprintf(tmp, sizeof(tmp), "\x1b[38;2;%d;%d;%dm", f[0], f[1], f[2]);
-        if (n > 0) append(buf, len, cap, tmp, (size_t)n);
-    }
-    if ((attr & VT_ATTR_DEF_BG) && vt->theme == 0) append(buf, len, cap, "\x1b[49m", 5);
-    else {
-        int n = snprintf(tmp, sizeof(tmp), "\x1b[48;2;%d;%d;%dm", b[0], b[1], b[2]);
-        if (n > 0) append(buf, len, cap, tmp, (size_t)n);
-    }
+    emit_channel(buf, len, cap, false, fg_color, fg, theme);
+    emit_channel(buf, len, cap, true, bg_color, bg, theme);
 }
 
 // Applies an element's chosen colors/attributes on top of its native look.
@@ -53,13 +74,17 @@ static void style_cell(const VtStyle* style, VtCell* cell, uint16_t base) {
     if (style->mask & VT_STYLE_ATTR)
         attr = (uint16_t)((attr & (uint16_t)~decorations) |
                           (style->attr & decorations));
-    if (style->mask & VT_STYLE_FG)
+    if (style->mask & VT_STYLE_FG) {
         attr &= (uint16_t)~VT_ATTR_DEF_FG;
-    if (style->mask & VT_STYLE_BG)
+        memcpy(cell->fg, style->fg, 3);
+        cell->fg_color = VT_COLOR_SET_RGB;
+    }
+    if (style->mask & VT_STYLE_BG) {
         attr &= (uint16_t)~VT_ATTR_DEF_BG;
+        memcpy(cell->bg, style->bg, 3);
+        cell->bg_color = VT_COLOR_SET_RGB;
+    }
     cell->attr = attr;
-    if (style->mask & VT_STYLE_FG) memcpy(cell->fg, style->fg, 3);
-    if (style->mask & VT_STYLE_BG) memcpy(cell->bg, style->bg, 3);
 }
 
 // El foco se dibuja subrayado y en negrita: reverse no se ve cuando el
@@ -337,6 +362,8 @@ static VtCell rendered_cell(Vt* vt, int r, int c, uint64_t mark_mask,
             cell.attr &= (uint16_t)~(VT_ATTR_REVERSE | VT_ATTR_DEF_FG | VT_ATTR_DEF_BG);
             memcpy(cell.fg, field_fg, 3);
             memcpy(cell.bg, field_bg, 3);
+            cell.fg_color = VT_COLOR_SET_RGB;
+            cell.bg_color = VT_COLOR_SET_RGB;
         }
         return cell;
     }
@@ -363,11 +390,14 @@ static VtCell rendered_cell(Vt* vt, int r, int c, uint64_t mark_mask,
 
         if (m->kind == EL_HR) {
             cell.cp = ' ';
-            // Fondo blanco explícito con texto negro explícito: sin DEF_FG
-            // la paleta del tema no puede dejar fg claro sobre bg claro.
+            // Línea blanca a todo lo ancho con texto negro explícito: es la
+            // apariencia documentada de <hr>. 9932/9933 puede sobreescribir
+            // canales concretos.
             cell.attr = VT_ATTR_BOLD;
             cell.fg[0] = cell.fg[1] = cell.fg[2] = 0;
             cell.bg[0] = cell.bg[1] = cell.bg[2] = 255;
+            cell.fg_color = VT_COLOR_SET_RGB;
+            cell.bg_color = VT_COLOR_SET_RGB;
             style_cell(&m->style, &cell, cell.attr);
             continue;
         }
@@ -699,8 +729,10 @@ static VtCell rendered_cell(Vt* vt, int r, int c, uint64_t mark_mask,
             (m->style.mask & VT_STYLE_BG)) {
             // Highlight the active tab / selected row / checked marker.
             memcpy(cell.bg, m->style.bg, 3);
+            cell.bg_color = VT_COLOR_SET_RGB;
             if (m->style.mask & VT_STYLE_FG) memcpy(cell.fg, m->style.fg, 3);
             else { cell.fg[0] = cell.fg[1] = cell.fg[2] = 15; }
+            cell.fg_color = VT_COLOR_SET_RGB;
             cell.attr &= (uint16_t)~(VT_ATTR_DEF_FG | VT_ATTR_DEF_BG);
         }
         focus_style(vt, m, &cell);
@@ -738,6 +770,8 @@ static VtCell rendered_cell(Vt* vt, int r, int c, uint64_t mark_mask,
             } else {
                 memcpy(cell.bg, top, 3);
             }
+            cell.fg_color = VT_COLOR_SET_RGB;
+            cell.bg_color = VT_COLOR_SET_RGB;
             return cell;
         }
     }
@@ -747,6 +781,7 @@ static VtCell rendered_cell(Vt* vt, int r, int c, uint64_t mark_mask,
 
 static bool cell_equal(const VtCell* a, const VtCell* b) {
     return a->cp == b->cp && a->combining == b->combining && a->attr == b->attr &&
+           a->fg_color == b->fg_color && a->bg_color == b->bg_color &&
            memcmp(a->fg, b->fg, 3) == 0 && memcmp(a->bg, b->bg, 3) == 0;
 }
 
@@ -802,6 +837,7 @@ const char* vt_render(Vt* vt) {
     int run_row = 0, prev_col = -1;
     bool style_set = false;
     uint16_t last_attr = 0;
+    uint32_t last_fg_color = VT_COLOR_DEFAULT, last_bg_color = VT_COLOR_DEFAULT;
     uint8_t last_fg[3] = {0}, last_bg[3] = {0};
 
     for (int r = 0; r < vt->rows; r++) {
@@ -821,10 +857,15 @@ const char* vt_render(Vt* vt) {
                 style_set = false;
             }
             if (!style_set || cell.attr != last_attr ||
+                cell.fg_color != last_fg_color || cell.bg_color != last_bg_color ||
                 memcmp(cell.fg, last_fg, 3) != 0 || memcmp(cell.bg, last_bg, 3) != 0) {
-                emit_sgr(vt, &buf, &len, &cap, cell.attr, cell.fg, cell.bg);
+                emit_sgr(&buf, &len, &cap, cell.attr,
+                         cell.fg_color, cell.fg, cell.bg_color, cell.bg,
+                         vt->theme);
                 style_set = true;
                 last_attr = cell.attr;
+                last_fg_color = cell.fg_color;
+                last_bg_color = cell.bg_color;
                 memcpy(last_fg, cell.fg, 3);
                 memcpy(last_bg, cell.bg, 3);
             }

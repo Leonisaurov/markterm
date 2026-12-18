@@ -195,6 +195,8 @@ void blank_cell(Vt* vt, VtCell* cell) {
     cell->combining = 0;
     memcpy(cell->fg, vt->fg, 3);
     memcpy(cell->bg, vt->bg, 3);
+    cell->fg_color = vt->fg_color;
+    cell->bg_color = vt->bg_color;
     cell->attr = vt->attr;
 }
 
@@ -203,11 +205,46 @@ void clear_cell(VtCell* cell) {
     cell->combining = 0;
     memset(cell->fg, 0, 3);
     memset(cell->bg, 0, 3);
+    /* Sin canal explícito: el anfitrión aporta su color por defecto. */
+    cell->fg_color = VT_COLOR_DEFAULT;
+    cell->bg_color = VT_COLOR_DEFAULT;
     cell->attr = VT_ATTR_DEF_FG | VT_ATTR_DEF_BG;
+}
+
+/*
+ * Convierte un índice de la paleta ANSI/256 al RGB que el anfitrión usará.
+ * El resultado también se guarda en la celda: es una instantánea útil para
+ * depuración y para tests, pero la fuente de verdad es el índice codificado con VT_COLOR_MAKE_INDEX(),
+ * de modo que un cambio de paleta en el anfitrión afecta a las celdas ya pintadas.
+ */
+void palette_index_rgb(int idx, uint8_t out[3]) {
+    if (idx < 0) idx = 0;
+    if (idx < 16) {
+        static const uint8_t ansi[16][3] = {
+            {0, 0, 0}, {205, 0, 0}, {0, 205, 0}, {205, 205, 0},
+            {0, 0, 205}, {205, 0, 205}, {0, 205, 205}, {229, 229, 229},
+            {127, 127, 127}, {255, 0, 0}, {0, 255, 0}, {255, 255, 0},
+            {0, 0, 255}, {255, 0, 255}, {0, 255, 255}, {255, 255, 255},
+        };
+        memcpy(out, ansi[idx], 3);
+        return;
+    }
+    if (idx < 232) {
+        int n = idx - 16;
+        int r = n / 36, g = (n % 36) / 6, b = n % 6;
+        out[0] = (uint8_t)(r ? 55 + 40 * r : 0);
+        out[1] = (uint8_t)(g ? 55 + 40 * g : 0);
+        out[2] = (uint8_t)(b ? 55 + 40 * b : 0);
+        return;
+    }
+    uint8_t gray = (uint8_t)(8 + 10 * (idx - 232));
+    out[0] = out[1] = out[2] = gray;
 }
 
 void reset_attributes(Vt* vt) {
     vt->attr = VT_ATTR_DEF_FG | VT_ATTR_DEF_BG;
+    vt->fg_color = VT_COLOR_DEFAULT;
+    vt->bg_color = VT_COLOR_DEFAULT;
     memset(vt->fg, 0, 3);
     memset(vt->bg, 0, 3);
 }
@@ -511,6 +548,15 @@ int decode_utf8(const char* text, uint32_t* out, int max) {
     return n;
 }
 
+static void set_index_color(Vt* vt, int is_bg, int idx) {
+    if (idx < 0) idx = 0;
+    if (idx > 255) idx = 255;
+    uint8_t* dst = is_bg ? vt->bg : vt->fg;
+    palette_index_rgb(idx, dst);
+    if (is_bg) vt->bg_color = VT_COLOR_MAKE_INDEX(idx);
+    else vt->fg_color = VT_COLOR_MAKE_INDEX(idx);
+}
+
 void sgr(Vt* vt, const int* p, int count) {
     for (int i = 0; i < count; i++) {
         int v = p[i];
@@ -531,48 +577,62 @@ void sgr(Vt* vt, const int* p, int count) {
         else if (v == 28) vt->attr &= (uint16_t)~VT_ATTR_HIDDEN;
         else if (v == 29) vt->attr &= (uint16_t)~VT_ATTR_STRIKE;
         else if (v >= 30 && v <= 37) {
-            uint8_t c3[3]; palette256(v - 30, c3); memcpy(vt->fg, c3, 3);
+            set_index_color(vt, 0, v - 30);
             vt->attr &= (uint16_t)~VT_ATTR_DEF_FG;
         } else if (v == 38 && i + 4 < count && p[i + 1] == 2) {
             vt->fg[0] = (uint8_t)p[i + 2];
             vt->fg[1] = (uint8_t)p[i + 3];
             vt->fg[2] = (uint8_t)p[i + 4];
+            vt->fg_color = VT_COLOR_SET_RGB;
             vt->attr &= (uint16_t)~VT_ATTR_DEF_FG;
             i += 4;
         } else if (v == 38 && i + 1 < count && p[i + 1] == 5 && i + 2 < count) {
             int idx = p[i + 2];
             if (idx < 0) idx = 0;
             if (idx > 255) idx = 255;
-            palette256(idx, vt->fg);
+            set_index_color(vt, 0, idx);
             vt->attr &= (uint16_t)~VT_ATTR_DEF_FG;
             i += 2;
+        } else if (v == 38 || v == 48) {
+            /* 38/48:n:pi;false:... y 38/48;2;r;g;b se recorren como TrueColor
+             * y 38/48;5;n como índice; cualquier otra forma se ignora sin
+             * dejar el canal a medias. */
+            if (i + 1 < count && p[i + 1] == 2 && i + 4 < count) {
+                if (v == 38) {
+                    vt->fg[0] = (uint8_t)p[i + 2];
+                    vt->fg[1] = (uint8_t)p[i + 3];
+                    vt->fg[2] = (uint8_t)p[i + 4];
+                    vt->fg_color = VT_COLOR_SET_RGB;
+                } else {
+                    vt->bg[0] = (uint8_t)p[i + 2];
+                    vt->bg[1] = (uint8_t)p[i + 3];
+                    vt->bg[2] = (uint8_t)p[i + 4];
+                    vt->bg_color = VT_COLOR_SET_RGB;
+                }
+                vt->attr &= (uint16_t)~((v == 38) ? VT_ATTR_DEF_FG : VT_ATTR_DEF_BG);
+                i += 4;
+            } else if (i + 1 < count && p[i + 1] == 5 && i + 2 < count) {
+                int idx = p[i + 2];
+                if (idx < 0) idx = 0;
+                if (idx > 255) idx = 255;
+                set_index_color(vt, v == 48, idx);
+                vt->attr &= (uint16_t)~((v == 38) ? VT_ATTR_DEF_FG : VT_ATTR_DEF_BG);
+                i += 2;
+            }
         } else if (v == 39) {
-            memset(vt->fg, 0, 3);
+            vt->fg_color = VT_COLOR_DEFAULT;
             vt->attr |= VT_ATTR_DEF_FG;
         } else if (v >= 40 && v <= 47) {
-            uint8_t c3[3]; palette256(v - 40, c3); memcpy(vt->bg, c3, 3);
+            set_index_color(vt, 1, v - 40);
             vt->attr &= (uint16_t)~VT_ATTR_DEF_BG;
-        } else if (v == 48 && i + 4 < count && p[i + 1] == 2) {
-            vt->bg[0] = (uint8_t)p[i + 2];
-            vt->bg[1] = (uint8_t)p[i + 3];
-            vt->bg[2] = (uint8_t)p[i + 4];
-            vt->attr &= (uint16_t)~VT_ATTR_DEF_BG;
-            i += 4;
-        } else if (v == 48 && i + 1 < count && p[i + 1] == 5 && i + 2 < count) {
-            int idx = p[i + 2];
-            if (idx < 0) idx = 0;
-            if (idx > 255) idx = 255;
-            palette256(idx, vt->bg);
-            vt->attr &= (uint16_t)~VT_ATTR_DEF_BG;
-            i += 2;
         } else if (v == 49) {
-            memset(vt->bg, 0, 3);
+            vt->bg_color = VT_COLOR_DEFAULT;
             vt->attr |= VT_ATTR_DEF_BG;
         } else if (v >= 90 && v <= 97) {
-            uint8_t c3[3]; palette256(v - 90 + 8, c3); memcpy(vt->fg, c3, 3);
+            set_index_color(vt, 0, v - 90 + 8);
             vt->attr &= (uint16_t)~VT_ATTR_DEF_FG;
         } else if (v >= 100 && v <= 107) {
-            uint8_t c3[3]; palette256(v - 100 + 8, c3); memcpy(vt->bg, c3, 3);
+            set_index_color(vt, 1, v - 100 + 8);
             vt->attr &= (uint16_t)~VT_ATTR_DEF_BG;
         }
     }
