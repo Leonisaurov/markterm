@@ -2316,5 +2316,119 @@ class MarkTermTest(unittest.TestCase):
             os.close(master)
 
 
+    def test_integral_gallery_in_normal_shell_flow(self):
+        # Galería alta: se prueba en una ventana amplia, sin pantalla
+        # alternativa propia, con el prompt de bash disponible debajo.
+        master, proc = self.spawn(["bash", "--norc", "-i"], events=False,
+                                  rows=50, cols=100)
+        out = bytearray()
+        rows, cols = 50, 100
+        try:
+            os.write(master, b"echo MARKTERM_READY\n")
+            self.expect_text(master, out, "MARKTERM_READY", timeout=10,
+                             rows=rows, cols=cols)
+            os.write(master, b"python3 scripts/markterm-demo-gallery.py\n")
+            self.expect_text(master, out, "Galeria lista", timeout=25,
+                             rows=rows, cols=cols)
+            self.expect_text(master, out, "[ Pulsar ]", timeout=10,
+                             rows=rows, cols=cols)
+
+            # La shell sigue aceptando comandos mientras la galería vive.
+            os.write(master, b"echo SHELL_ALIVE\n")
+            self.expect_text(master, out, "SHELL_ALIVE", timeout=10,
+                             rows=rows, cols=cols)
+
+            def click_text(needle, col_offset=None):
+                screen = self.expect(
+                    master, out, lambda rs: any(needle in r for r in rs),
+                    "componente %r" % needle, timeout=10, rows=rows, cols=cols)
+                r = next(i for i, row in enumerate(screen) if needle in row)
+                col = (screen[r].index(needle) + 1 if col_offset is None
+                       else col_offset)
+                os.write(master, b"\x1b[<0;%d;%dM" % (col, r + 1))
+                out.extend(self.drain(master, 0.35))
+
+            # Botón con acción encadenada: barra + toast.
+            click_text("[ Pulsar ]")
+            self.expect_text(master, out, "Boton pulsado", timeout=10,
+                             rows=rows, cols=cols)
+
+            # Slider arrastrable con eventos de movimiento SGR.
+            screen = self.expect(
+                master, out, lambda rs: any("Slider arrastrable" in r for r in rs),
+                "slider", timeout=10, rows=rows, cols=cols)
+            srow = next(i for i, row in enumerate(screen)
+                        if "Slider arrastrable" in row)
+            os.write(master, b"\x1b[<0;1;%dM" % (srow + 1))
+            out.extend(self.drain(master, 0.3))
+            os.write(master, b"\x1b[<32;17;%dM" % (srow + 1))
+            out.extend(self.drain(master, 0.3))
+            os.write(master, b"\x1b[<0;17;%dm" % (srow + 1))
+            screen = self.expect(
+                master, out, lambda rs: any("100%" in r and "Slider" in r
+                                            for r in rs),
+                "valor del slider arrastrado", timeout=10, rows=rows, cols=cols)
+            self.assertTrue(any("100%" in r for r in screen))
+
+            # Pestaña principal Datos y tabla multilínea ordenable.
+            click_text("Datos")
+            self.expect_text(master, out, "[ Ordenar multilinea ]", timeout=10,
+                             rows=rows, cols=cols)
+            click_text("[ Ordenar multilinea ]")
+            screen = self.expect(
+                master, out, lambda rs: any("Web|5" in r for r in rs)
+                and any("Aviso" not in r for r in rs),
+                "tabla multilinea ordenada", timeout=10, rows=rows, cols=cols)
+            web_row = next(i for i, row in enumerate(screen) if "Web|5" in row)
+            api_row = next(i for i, row in enumerate(screen) if "API|20" in row)
+            self.assertLess(web_row, api_row)
+
+            # Volver, hacer scrollback y volver a interactuar.
+            click_text("[ Volver a Basicos ]")
+            self.expect_text(master, out, "[ Pulsar ]", timeout=10,
+                             rows=rows, cols=cols)
+            os.write(master, b"\x1b[5~")
+            out.extend(self.drain(master, 0.2))
+            os.write(master, b"\x1b[6~\x1b[6~\x1b[6~")
+            out.extend(self.drain(master, 0.3))
+            self.expect_text(master, out, "[ Crear detalle ]", timeout=10,
+                             rows=rows, cols=cols)
+            click_text("[ Crear detalle ]")
+            self.expect_text(master, out, "Detalle creado desde boton", timeout=10,
+                             rows=rows, cols=cols)
+            self.assertNotIn("Traceback", "\n".join(
+                reconstruct(bytes(out), rows, cols)))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
+
+    def test_fish_prompt_remains_usable_with_elements(self):
+        import shutil
+        if shutil.which("fish") is None:
+            self.skipTest("fish no disponible")
+        master, proc = self.spawn(["fish", "-i"], events=False)
+        out = bytearray()
+        try:
+            os.write(master, b"echo FISH_READY\n")
+            self.expect_text(master, out, "FISH_READY", timeout=10)
+            os.write(master, b"python3 scripts/markterm-demo-widgets.py\n")
+            self.expect_text(master, out, "Acciones", timeout=20)
+            self.expect_text(master, out, "Servidores", timeout=10)
+            # El prompt de Fish sigue debajo y acepta comandos aunque la demo
+            # haya dejado spinner, menú y lista vivos.
+            os.write(master, b"echo FISH_AFTER\n")
+            self.expect_text(master, out, "FISH_AFTER", timeout=10)
+            os.write(master, b"printf 'FISH_PROMPT_OK\\n'\n")
+            self.expect_text(master, out, "FISH_PROMPT_OK", timeout=10)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
+
 if __name__ == "__main__":
     unittest.main()

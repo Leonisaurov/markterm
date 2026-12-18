@@ -8,3 +8,7 @@
    [ Prioridad: Media v ]                    │  [ Marcar al día ]
    [ ] Modo enfoque                          │  [ Reiniciar ]
   ⟦ LISTO ⟧          F6: foco  |  F12: ratón  |  Ctrl+C: salir markterm studio
+
+❯
+markterm
+❯

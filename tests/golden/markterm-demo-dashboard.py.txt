@@ -8,3 +8,7 @@ Nombre|Estado  > SRV1|UP    SRV2|DOWN    SRV3|UP
 Repo
 
 Dashboard: click en Refrescar o cambia tab/fila manualmente.
+
+❯
+markterm
+❯

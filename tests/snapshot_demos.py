@@ -28,7 +28,7 @@ def dump_for(script, sleep=2.5):
         if r:
             try: os.read(master, 65536)
             except OSError: break
-    try: os.write(master, b"\x03")
+    try: os.write(master, b"\x1b[21~")  # F10: salida limpia de markterm
     except OSError: pass
     try: proc.wait(timeout=2)
     except subprocess.TimeoutExpired:

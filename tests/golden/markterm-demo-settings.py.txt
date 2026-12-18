@@ -9,3 +9,7 @@
 [ Aplicar ]
 
 Ajustes: interactúa con cada control y pulsa Aplicar.
+
+❯
+markterm
+❯

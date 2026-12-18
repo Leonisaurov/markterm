@@ -12,3 +12,7 @@
 [ Oceano ]
 [ Modo ]
 ImageView: pulsa Aurora u Oceano; pulsa Modo para kitty/unicode.
+
+❯
+markterm
+❯

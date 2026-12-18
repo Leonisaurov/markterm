@@ -1,6 +1,3 @@
-
-⟦ AURORA ⟧
-[#############-------] 65%
 Medidor [====........]40%
 
 [Paleta] |  Controles  Aurora activa
@@ -21,3 +18,7 @@ Documentacion
 
 
 Style Lab: pulsa Aurora, Citrus u Orquidea para recolorear AURORA.
+
+❯
+markterm
+❯
