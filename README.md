@@ -141,6 +141,15 @@ MARKTERM_NO_MOUSE=1 ./markterm
 
 En terminales que respetan Shift+arrastre también puedes seleccionar sin F12.
 
+### Salir y Ctrl+C
+
+**Ctrl+C** se reenvía al PTY hijo como en cualquier terminal: interrumpe el
+proceso en primer plano y devuelve el prompt a la shell, sin cerrar markterm.
+**Ctrl+D/Z/L/R** y las señales de trabajo (`SIGINT`, `SIGTSTP`, `SIGCONT`) siguen
+el mismo camino que en una shell normal. La salida explícita de markterm es
+**F10** (o `exit` en la shell); `SIGTERM`/`SIGHUP` también restauran el terminal
+anfitrión antes de salir.
+
 ### Navegación por teclado
 
 Pulsa **F6** para entrar en el modo de foco: el elemento visible se resalta
@@ -237,7 +246,7 @@ termina y el prompt sigue disponible debajo del vídeo. Si los lanzas como
 comando envuelto (`./markterm python3 scripts/markterm-demo-video.py ...`),
 markterm abre una shell en el mismo PTY cuando el script termina y deja
 elementos vivos, así que el prompt también queda disponible debajo del clip.
-En ambos casos se sale con `exit` (o Ctrl+C).
+En ambos casos se sale con `exit` (o F10).
 
 Las acciones de un botón pueden encadenarse con `+` (un `+` literal se escribe
 `\+`) y crear otros elementos: `progress|<id>|<delta>`, `input|<id>|<prompt>`,

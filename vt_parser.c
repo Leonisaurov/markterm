@@ -244,9 +244,10 @@ static void csi(Vt* vt, const char* params, char final) {
                                 vt->alt_y = vt->cy;
                                 vt->cx = 0;
                                 vt->cy = 0;
-                                // The alternate screen has no scrollback.
-                                vt->hist_count = 0;
-                                vt->hist_head = 0;
+                                // La pantalla alternativa no tiene scrollback
+                                // propio, pero el historial principal se
+                                // conserva intacto: abrir Neovim no borra
+                                // los elementos ni el scroll anterior.
                                 vt->view = 0;
                                 // La pantalla principal (y sus elementos) se
                                 // conserva: al salir se restauran sus anclas.

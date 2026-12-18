@@ -160,7 +160,7 @@ class MarkTermTest(unittest.TestCase):
                                   events=False, rows=rows, cols=cols)
         self.drain(master, 2.5)
         try:
-            os.write(master, b"\x03")
+            os.write(master, b"\x1b[21~")
         except OSError:
             pass
         self.drain(master, 0.5)
@@ -345,7 +345,7 @@ class MarkTermTest(unittest.TestCase):
         )
         try:
             output = bytearray(self.drain(master, 2))
-            os.write(master, b"\x03")  # elements keep markterm alive
+            os.write(master, b"\x1b[21~")  # F10: elements keep markterm alive
             output += self.drain(master, 0.3)
             self.assertEqual(proc.wait(timeout=5), 0)
             rows = reconstruct(output)
@@ -396,7 +396,7 @@ class MarkTermTest(unittest.TestCase):
 
     def test_wrapped_edittext_keeps_q_as_text(self):
         # Con la shell de respaldo abierta, q dentro de un edittext es texto
-        # normal del campo; Ctrl+C sigue siendo la salida de markterm.
+        # normal del campo; F10 sigue siendo la salida de markterm.
         master, proc = self.spawn(
             ["sh", "-c", 'printf "\\033]9931;1;Nombre;;\\007"; '
                         'sleep 0.2']
@@ -413,7 +413,32 @@ class MarkTermTest(unittest.TestCase):
             self.assertIsNone(proc.poll(), "q cerró markterm con el edit activo")
             self.assertTrue(any("Nombre: q" in r
                                 for r in reconstruct(bytes(out))))
+            os.write(master, b"\x1b[21~")
+            self.assertEqual(proc.wait(timeout=5), 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
+    def test_ctrl_c_interrupts_child_without_closing_markterm(self):
+        # Ctrl+C debe interrumpir el proceso en primer plano del PTY hijo y
+        # dejar markterm (y la shell) vivos; la salida explícita es F10.
+        master, proc = self.spawn(["bash", "--norc", "-i"])
+        out = bytearray()
+        try:
+            self.drain(master, 0.8)
+            os.write(master, b"sleep 30\n")
+            out.extend(self.drain(master, 0.4))
             os.write(master, b"\x03")
+            out.extend(self.drain(master, 0.5))
+            self.assertIsNone(proc.poll(), "Ctrl+C cerró markterm")
+            os.write(master, b"echo MARK_INT_$((40+2))\n")
+            text = "\n".join(self.expect_text(master, out, "MARK_INT_42",
+                                             timeout=10))
+            self.assertIn("MARK_INT_42", text)
+            self.assertIsNone(proc.poll())
+            os.write(master, b"\x1b[21~")  # F10 sale de markterm
             self.assertEqual(proc.wait(timeout=5), 0)
         finally:
             if proc.poll() is None:
@@ -427,7 +452,7 @@ class MarkTermTest(unittest.TestCase):
         )
         try:
             output = bytearray(self.drain(master, 2))
-            os.write(master, b"\x03")
+            os.write(master, b"\x1b[21~")
             output += self.drain(master, 0.3)
             self.assertEqual(proc.wait(timeout=5), 0)
             rows = reconstruct(bytes(output))
@@ -868,7 +893,7 @@ class MarkTermTest(unittest.TestCase):
         )
         try:
             self.drain(master, 0.6)
-            os.write(master, b"\x03")
+            os.write(master, b"\x1b[21~")
             self.drain(master, 0.3)
             self.assertEqual(proc.wait(timeout=3), 0)
         finally:
@@ -887,7 +912,7 @@ class MarkTermTest(unittest.TestCase):
         self.assertIn("markterm", result.stderr)
 
 
-    def test_elements_keep_markterm_alive_until_ctrl_c(self):
+    def test_elements_keep_markterm_alive_until_f10(self):
         master, proc = self.spawn(
             ["python3", str(ROOT / "scripts" / "markterm-mark.py"), "PERSISTE"]
         )
@@ -900,7 +925,7 @@ class MarkTermTest(unittest.TestCase):
                 out.extend(self.drain(master, 0.2))
             self.assertIn(b"PERSISTE", out)
             self.assertIsNone(proc.poll())
-            os.write(master, b"\x03")
+            os.write(master, b"\x1b[21~")
             self.assertEqual(proc.wait(timeout=3), 0)
         finally:
             if proc.poll() is None:

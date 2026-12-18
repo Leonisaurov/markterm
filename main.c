@@ -21,6 +21,7 @@
 static bool quit_requested = false;
 static volatile sig_atomic_t resized = 1;
 static volatile sig_atomic_t dump_requested = 0;
+static volatile sig_atomic_t pending_signal = 0;
 static int active_master_fd = -1;
 static bool mouse_capture = true;
 
@@ -38,6 +39,12 @@ static void handle_winch(int signum) {
 static void handle_dump(int signum) {
     (void)signum;
     dump_requested = 1;
+}
+
+// SIGTERM/SIGHUP salen limpiamente restaurando el terminal anfitrión; un
+// SIGINT externo se reenvía al hijo como Ctrl-C (semántica de terminal).
+static void handle_terminate(int signum) {
+    pending_signal = signum;
 }
 
 // signal() puede usar semántica de un solo disparo (el handler vuelve a
@@ -100,10 +107,9 @@ static void toggle_mouse_capture(void);
 
 static void process_input(Input* in, unsigned char c, Vt* v,
                           char* forward, size_t* forward_len) {
-    if (c == 3 && !vt_modal_active(v)) {
-        quit_requested = true;
-        return;
-    }
+    // Ctrl+C (0x03) se reenvía al PTY hijo: su línea de comandos lo traduce
+    // en SIGINT para el grupo en primer plano, igual que una terminal normal.
+    // La salida explícita de markterm es F10.
     if (in->mouse_bytes > 0) {
         if (in->mouse_bytes == 3) {
             unsigned char button = (unsigned char)(c - 32);
@@ -182,6 +188,14 @@ static void process_input(Input* in, unsigned char c, Vt* v,
         // final broke every CSI/OSC sequence and forwarded them to the shell.
         if (c >= 0x40 && c <= 0x7e && c != '[' && c != ']') {
             in->seq[in->len] = '\0';
+            // F10 sale de markterm siempre, incluso con un EditText o un
+            // modal con el foco.
+            if (strcmp(in->seq, "\x1b[21~") == 0) {
+                quit_requested = true;
+                in->in_esc = false;
+                in->len = 0;
+                return;
+            }
             if (in->edit_esc) {
                 bool csi = in->seq[0] == 27 &&
                            (in->seq[1] == '[' || in->seq[1] == ']' ||
@@ -482,7 +496,8 @@ int main(int argc, char** argv) {
                    "MARKTERM_GRAPHICS=kitty|off fuerza/desactiva imágenes nativas.\n"
                    "F6: foco de teclado (flechas/Tab, Enter activa).\n"
                    "Si COMANDO termina y deja elementos, se abre una shell\n"
-                   "debajo; Ctrl+C sale en cualquier momento.\n"
+                   "debajo; F10 sale en cualquier momento. Ctrl+C interrumpe\n"
+                   "el proceso en primer plano (no cierra markterm).\n"
                    "SIGUSR1 vuelca el estado a PATH sin salir.\n");
             return 0;
         }
@@ -558,6 +573,9 @@ int main(int argc, char** argv) {
     vt.reply_ctx = &pty.master;
     install_handler(SIGWINCH, handle_winch);
     install_handler(SIGUSR1, handle_dump);
+    install_handler(SIGTERM, handle_terminate);
+    install_handler(SIGHUP, handle_terminate);
+    install_handler(SIGINT, handle_terminate);
 
     const char* speed_env = getenv("MARKTERM_SPEED");
     if (speed_env != NULL) {
@@ -650,6 +668,16 @@ int main(int argc, char** argv) {
         }
         int ret = poll(fds, (nfds_t)nfds, wait_ms);
         if (ret == -1 && errno != EINTR) break;
+
+        if (pending_signal != 0) {
+            int sig = (int)pending_signal;
+            pending_signal = 0;
+            if (sig == SIGINT) {
+                if (!child_gone) (void)ti_write_all(pty.master, "\x03", 1);
+            } else {
+                quit_requested = true;
+            }
+        }
 
         /* Spawned actions (curl helpers, etc.) pipe OSC back to markterm. */
         vt_drain_spawn_fds(&vt);

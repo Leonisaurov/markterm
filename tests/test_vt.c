@@ -430,6 +430,42 @@ static void test_clear_scrollback_3j(void) {
     puts("CSI 3J scrollback OK");
 }
 
+static void test_alt_screen_preserves_history(void) {
+    Vt* vt = make_vt(4, 20);
+    vt_feed(vt, "0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n",
+            strlen("0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n"));
+    int hist_before = vt->hist_count;
+    assert(hist_before > 0);
+    vt_feed(vt, "\x1b]9901;ANCLA\x07", strlen("\x1b]9901;ANCLA\x07"));
+    int mark_line = vt->marks[0].line_id;
+    int row0_before = vt->line_ids[0];
+
+    // Entrar en pantalla alternativa (Neovim/vim): el historial y los
+    // elementos de la pantalla principal siguen existiendo pero ocultos.
+    vt_feed(vt, "\x1b[?1049h\x1b[2JEDITOR", strlen("\x1b[?1049h\x1b[2JEDITOR"));
+    assert(vt->in_alt);
+    assert(vt->hist_count == hist_before);
+    assert(vt->marks[0].active && vt->marks[0].line_id == mark_line);
+    assert(vt->view == 0);
+    vt_scroll(vt, 5);
+    assert(vt->view == 0);
+
+    // Escribir dentro de la app no contamina el historial principal.
+    vt_feed(vt, "\r\nx\r\ny\r\nz\r\nw", strlen("\r\nx\r\ny\r\nz\r\nw"));
+    assert(vt->hist_count == hist_before);
+
+    // Salir: la pantalla principal, su contenido y su scrollback vuelven.
+    vt_feed(vt, "\x1b[?1049l", strlen("\x1b[?1049l"));
+    assert(!vt->in_alt);
+    assert(vt->hist_count == hist_before);
+    assert(vt->line_ids[0] == row0_before);
+    assert(vt->marks[0].active);
+    vt->force_redraw = true;
+    const char* frame = vt_render(vt);
+    assert(strstr(frame, "ANCLA") != NULL);
+    puts("alt screen preserves history OK");
+}
+
 static void test_new_parity_gaps(void) {
     Vt* vt = make_vt(4, 20);
     // 24 SGR params: must not read past p[23].
@@ -1838,6 +1874,7 @@ int main(void) {
     test_utf8_mark();
     test_clear_scrollback_3j();
     test_new_parity_gaps();
+    test_alt_screen_preserves_history();
     test_parity_round3();
     test_mark_clears_rows();
     test_mark_moves_in_scrollback();
