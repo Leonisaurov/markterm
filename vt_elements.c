@@ -1788,6 +1788,15 @@ void run_single_action(Vt* vt, VtMark* action_mark, char* action) {
                 dup2(pfd[1], STDERR_FILENO);
                 if (pfd[1] > 2) close(pfd[1]);
                 setsid();
+                /* El padre (markterm) tiene abiertos el master del PTY, el
+                   slave reabierto y el stdin/stdout del anfitrión. Sin
+                   cerrarlos, este hijo hereda copias: en Darwin, al leer su
+                   salida por el pipe, el EOF/HUP del master heredado puede
+                   confundirse con el cierre del hijo principal y el bucle
+                   principal sale con 0 (visto en Studio/macOS tras el spawn
+                   de métricas). Cerrar todo salvo 0/1/2 es la higiene
+                   estándar de un spawn desacoplado. */
+                for (int fd = 3; fd < 1024; fd++) close(fd);
                 execl("/bin/sh", "sh", "-c", cmd, (char*)NULL);
                 _exit(127);
             }

@@ -116,24 +116,19 @@ class MarkTermTest(unittest.TestCase):
         return bytes(out)
 
     def assert_proc_alive(self, proc, master, out, phase):
-        """Falla con código/señal/fase y últimas operaciones del PTY.
+        """Diagnóstico puro: si el proceso murió, informar cómo.
 
-        Un proceso que ya salió con código 0 cuando se invoca puede estar
-        simplemente en su cierre ordenado (en macOS el hijo de métricas
-        termina y markterm sale 0 mientras el test aún no ha pulsado):
-        eso no es un fallo del proceso, así que se espera un instante a
-        que el stream se estabilice y se vuelve a comprobar. Solo se
-        falla si sigue muerto con código distinto de 0 o por señal.
+        NO tolera ningún código de salida: una salida 0 inesperada en
+        mitad de un test es un fallo real (p. ej. el bucle principal
+        confundió el EOF de un hijo `spawn` con el del hijo principal en
+        Darwin) y debe verse con su código, fase y últimos bytes del PTY.
         """
-        # Dar una oportunidad al cierre limpio: drenar lo que quede y
-        # re-comprobar; si el proceso sigue vivo, perfecto.
-        for _ in range(10):
-            rc = proc.poll()
-            if rc is None:
-                return
-            if rc != 0:
-                break
-            out.extend(self.drain(master, 0.1))
+        rc = proc.poll()
+        if rc is None:
+            return
+        # Drenar lo que quede en el PTY para diagnóstico; no es una espera
+        # correctiva, solo vacía el buffer ya disponible.
+        out.extend(self.drain(master, 0.2))
         rc = proc.poll()
         if rc is None:
             return
@@ -411,15 +406,16 @@ class MarkTermTest(unittest.TestCase):
             self.assertIn("MARK", "\n".join(rows))
             self.assertIsNone(proc.poll(), "la shell de respaldo ya terminó")
             os.write(master, b"exit\n")
-            self.assertEqual(proc.wait(timeout=5), 0)
-            # La secuencia de cierre sale por el host al terminar el proceso;
-            # esperar SU llegada en el stream en vez de drenar un tiempo fijo
-            # (en macOS el cierre llega tras el wait y el drain de 0.3s se
-            # quedaba corto / la secuencia se partía entre lecturas).
+            # Esperar la secuencia de cierre ANTES de wait(): una vez que el
+            # proceso terminó, el master puede dar EOF en Darwin y la
+            # secuencia —ya escrita en el buffer del PTY— se pierde si no se
+            # drena mientras el proceso aún vive. El wait() posterior solo
+            # confirma la salida 0 ya anunciada por el cierre.
             self.expect(
                 master, out,
-                lambda rs: b"\x1b[?1049l\x1b[0m\x1b[u\x1b[?25h" in bytes(out)[-4000:],
+                lambda rs: b"\x1b[?1049l\x1b[0m\x1b[u\x1b[?25h" in bytes(out),
                 "secuencia de cierre del host", timeout=10)
+            self.assertEqual(proc.wait(timeout=5), 0)
         finally:
             if proc.poll() is None:
                 proc.kill()
