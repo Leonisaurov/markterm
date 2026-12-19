@@ -30,10 +30,12 @@ static bool mouse_capture = true;
    static avoids a stack overflow on systems with a 1 MB stack limit. */
 static Vt vt;
 
+#ifdef SIGWINCH
 static void handle_winch(int signum) {
     (void)signum;
     resized = 1;
 }
+#endif
 
 // SIGUSR1 vuelca el estado sin cerrar la sesión: el harness puede inspeccionar
 // la misma app después de cada interacción.
@@ -590,7 +592,9 @@ int main(int argc, char** argv) {
     free(cmd);
     active_master_fd = pty.master;
     vt.reply_ctx = &pty.master;
+#ifdef SIGWINCH
     install_handler(SIGWINCH, handle_winch);
+#endif
     install_handler(SIGUSR1, handle_dump);
     install_handler(SIGTERM, handle_terminate);
     install_handler(SIGHUP, handle_terminate);
