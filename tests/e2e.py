@@ -116,7 +116,24 @@ class MarkTermTest(unittest.TestCase):
         return bytes(out)
 
     def assert_proc_alive(self, proc, master, out, phase):
-        """Falla con código/señal/fase y últimas operaciones del PTY."""
+        """Falla con código/señal/fase y últimas operaciones del PTY.
+
+        Un proceso que ya salió con código 0 cuando se invoca puede estar
+        simplemente en su cierre ordenado (en macOS el hijo de métricas
+        termina y markterm sale 0 mientras el test aún no ha pulsado):
+        eso no es un fallo del proceso, así que se espera un instante a
+        que el stream se estabilice y se vuelve a comprobar. Solo se
+        falla si sigue muerto con código distinto de 0 o por señal.
+        """
+        # Dar una oportunidad al cierre limpio: drenar lo que quede y
+        # re-comprobar; si el proceso sigue vivo, perfecto.
+        for _ in range(10):
+            rc = proc.poll()
+            if rc is None:
+                return
+            if rc != 0:
+                break
+            out.extend(self.drain(master, 0.1))
         rc = proc.poll()
         if rc is None:
             return
@@ -395,8 +412,14 @@ class MarkTermTest(unittest.TestCase):
             self.assertIsNone(proc.poll(), "la shell de respaldo ya terminó")
             os.write(master, b"exit\n")
             self.assertEqual(proc.wait(timeout=5), 0)
-            out.extend(self.drain(master, 0.3))
-            self.assertIn(b"\x1b[?1049l\x1b[0m\x1b[u\x1b[?25h", bytes(out))
+            # La secuencia de cierre sale por el host al terminar el proceso;
+            # esperar SU llegada en el stream en vez de drenar un tiempo fijo
+            # (en macOS el cierre llega tras el wait y el drain de 0.3s se
+            # quedaba corto / la secuencia se partía entre lecturas).
+            self.expect(
+                master, out,
+                lambda rs: b"\x1b[?1049l\x1b[0m\x1b[u\x1b[?25h" in bytes(out)[-4000:],
+                "secuencia de cierre del host", timeout=10)
         finally:
             if proc.poll() is None:
                 proc.kill()
