@@ -1788,6 +1788,16 @@ void run_single_action(Vt* vt, VtMark* action_mark, char* action) {
                 dup2(pfd[1], STDERR_FILENO);
                 if (pfd[1] > 2) close(pfd[1]);
                 setsid();
+                /* stdin heredado también fuera: el hijo no debe compartir
+                   el terminal del anfitrión (es el PTY del harness en los
+                   tests); al terminar no debe poder tocar su sesión/EOF. */
+                {
+                    int devnull = open("/dev/null", O_RDONLY);
+                    if (devnull >= 0) {
+                        dup2(devnull, STDIN_FILENO);
+                        if (devnull > STDERR_FILENO) close(devnull);
+                    }
+                }
                 /* El padre (markterm) tiene abiertos el master del PTY, el
                    slave reabierto y el stdin/stdout del anfitrión. Sin
                    cerrarlos, este hijo hereda copias: en Darwin, al leer su
