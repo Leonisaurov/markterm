@@ -40,7 +40,13 @@ tests/test_vt_sanitize: tests/test_vt.c vt_core.c vt_parser.c vt_elements.c vt_r
 	$(CC) $(CFLAGS) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -I. tests/test_vt.c vt_core.c vt_parser.c vt_elements.c vt_render.c vt_graphics.c -o $@
 
 sanitize: tests/test_vt_sanitize
-	ASAN_OPTIONS=detect_leaks=1 ./tests/test_vt_sanitize
+	@case "$$(uname -s)" in \
+	Darwin) \
+		echo "note: LeakSanitizer no esta soportado en Darwin; se ejecuta la suite ASan/UBSan sin detect_leaks" >&2; \
+		ASAN_OPTIONS=detect_leaks=0 ./tests/test_vt_sanitize ;; \
+	*) \
+		ASAN_OPTIONS=detect_leaks=1 ./tests/test_vt_sanitize ;; \
+	esac
 
 bench: tests/bench_vt
 	./tests/bench_vt
