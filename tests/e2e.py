@@ -652,7 +652,23 @@ class MarkTermTest(unittest.TestCase):
                 self.assertEqual(now, orig)
             else:
                 self.assertEqual(now, original_termios)
-            self.assertEqual(fcntl.fcntl(slave, fcntl.F_GETFL), original_flags)
+            # F_GETFL en Darwin también expone FWASWRITTEN (0x00010000,
+            # sys/fcntl.h de XNU, "descriptor was written"): es un bit de
+            # estado del kernel que se enciende solo al escribir en el slave
+            # (markterm imprime "ti_pty_open" ahí) y que F_SETFL no restaura
+            # porque no es un flag de modo. Se compara el resto de flags —
+            # en especial O_NONBLOCK, que sí pone/quita restore_host_terminal
+            # vía F_SETFL — y cualquier otra diferencia queda en el mensaje.
+            flags_now = fcntl.fcntl(slave, fcntl.F_GETFL)
+            if sys.platform == "darwin":
+                fwaswritten = 0x00010000
+                self.assertEqual(
+                    flags_now & ~fwaswritten, original_flags & ~fwaswritten,
+                    "F_GETFL no restaurado en Darwin: ahora=0x%x original=0x%x "
+                    "XOR=0x%x (FWASWRITTEN=0x10000 es estado, no modo)"
+                    % (flags_now, original_flags, flags_now ^ original_flags))
+            else:
+                self.assertEqual(flags_now, original_flags)
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -1516,9 +1532,16 @@ class MarkTermTest(unittest.TestCase):
             # tomado justo entre pulsaciones puede recibir un índice antiguo
             # (el child ya cambió). Reintentamos hasta que el índice nuevo
             # persista dos volcados consecutivos.
-            def click_and_settle(state, label, want_index, tries=8):
+            def click_and_settle(state, label, want_index, tries=12):
                 for _ in range(tries):
-                    click(state, label)
+                    # Refrescar el estado justo antes de pulsar: las
+                    # coordenadas del botón pueden haber cambiado y un clic
+                    # sobre un estado viejo cae en vacío. Si el índice ya es
+                    # el deseado, no hacer nada más.
+                    fresh = snapshot() or state
+                    if fresh["video"]["index"] == want_index:
+                        return fresh
+                    click(fresh, label)
                     # Esperamos a que el índice cambie (el volcado más
                     # reciente refleja el cambio) y lo confirmamos con un
                     # segundo volcado: el primer volcado puede ser un
