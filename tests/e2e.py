@@ -1,6 +1,7 @@
 """End-to-end tests for markterm, checking the reconstructed host screen."""
 
 import os
+import sys
 import pathlib
 import pty
 import re
@@ -44,18 +45,45 @@ def reconstruct(data, rows_count=None, cols_count=None):
                 break
             seq = text[i + 2:j]
             final = text[j]
-            if final == "H":
+            if final == "K":
+                mode = seq.split(";")[0] if seq else "0"
+                try: mode = int(mode or 0)
+                except ValueError: mode = 0
+                if mode == 0:
+                    for cc in range(c, cols_count): screen[r][cc] = " "
+                elif mode == 1:
+                    for cc in range(0, c + 1): screen[r][cc] = " "
+                elif mode == 2:
+                    for cc in range(cols_count): screen[r][cc] = " "
+            elif final == "H":
                 parts = seq.split(";")
                 r = min(int(parts[0] or 1) - 1, rows_count - 1)
                 c = min(int(parts[1] or 1) - 1, cols_count - 1) if len(parts) > 1 else 0
             elif final == "J":
-                screen = [[" "] * cols_count for _ in range(rows_count)]
+                mode = seq.split(";")[0] if seq else "0"
+                try: mode = int(mode or 0)
+                except ValueError: mode = 0
+                if mode >= 2:
+                    screen = [[" "] * cols_count for _ in range(rows_count)]
+                elif mode == 1:
+                    for rr in range(r + 1):
+                        for cc in range(cols_count if rr < r else c + 1):
+                            screen[rr][cc] = " "
+                else:
+                    for rr in range(r, rows_count):
+                        for cc in range(c if rr == r else 0, cols_count):
+                            screen[rr][cc] = " "
             i = j + 1
             continue
         if text[i] == "\r":
             c = 0
         elif text[i] == "\n":
-            r = min(r + 1, rows_count - 1)
+            if r >= rows_count - 1:
+                del screen[0]
+                screen.append([" "] * cols_count)
+                r = rows_count - 1
+            else:
+                r += 1
         else:
             if 0 <= r < rows_count and 0 <= c < cols_count:
                 screen[r][c] = text[i]
@@ -91,6 +119,11 @@ class MarkTermTest(unittest.TestCase):
         # El harness no es kitty aunque herede KITTY_WINDOW_ID: gráficos off
         # salvo que el test pida el protocolo explícitamente.
         env["MARKTERM_GRAPHICS"] = graphics
+        # SHELL determinista en todo el harness: la shell de respaldo de
+        # main.c lee $SHELL, y sin fijarlo el resultado depende del entorno
+        # de CI (en Linux/GHA es bash; en macOS puede venir una shell distinta
+        # o ausente). /bin/sh funciona en ambas plataformas y en Fish-agnostic.
+        env["SHELL"] = "/bin/sh"
         proc = subprocess.Popen(
             [str(BIN)] + args,
             stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
@@ -111,6 +144,24 @@ class MarkTermTest(unittest.TestCase):
                 except OSError:
                     break
         return bytes(out)
+
+    def assert_proc_alive(self, proc, master, out, phase):
+        """Falla con código/señal/fase y últimas operaciones del PTY."""
+        rc = proc.poll()
+        if rc is None:
+            return
+        import signal as _signal
+        if rc < 0:
+            try: signame = _signal.Signals(-rc).name
+            except Exception: signame = "?"
+            detail = "terminado por señal %d (%s)" % (-rc, signame)
+        else:
+            detail = "código de salida %d" % rc
+        tail = bytes(out[-1500:]) if out else b""
+        scr = "\n".join(reconstruct(bytes(out))) if out else "(sin salida)"
+        self.fail(
+            "markterm %s en fase %r. Últimos bytes del PTY: %r\n"
+            "Pantalla reconstruida:\n%s" % (detail, phase, tail, scr))
 
     def expect(self, master, out, predicate, what, timeout=15.0,
                rows=ROWS, cols=COLS):
@@ -599,7 +650,18 @@ class MarkTermTest(unittest.TestCase):
         try:
             self.assertNotEqual(proc.wait(timeout=3), 0)
             self.assertIn(b"ti_pty_open", self.drain(master, 0.1))
-            self.assertEqual(termios.tcgetattr(slave), original_termios)
+            now = termios.tcgetattr(slave)
+            if sys.platform == "darwin":
+                # 0x20000000 en c_lflag es FLUSHO en el SDK de macOS
+                # (/usr/include/sys/ttydefaults.h). Es estado 'flush output'
+                # que el kernel alterna con FLUSH (Ctrl-O); el XOR observado
+                # tras ti_tty_raw/restore no es un flag de modo: se normaliza
+                # SOLO este bit y se compara el resto campo a campo.
+                now = list(now); orig = list(original_termios)
+                now[3] &= ~0x20000000; orig[3] &= ~0x20000000
+                self.assertEqual(now, orig)
+            else:
+                self.assertEqual(now, original_termios)
             self.assertEqual(fcntl.fcntl(slave, fcntl.F_GETFL), original_flags)
         finally:
             if proc.poll() is None:
@@ -1114,7 +1176,11 @@ class MarkTermTest(unittest.TestCase):
 
             # Modales: markterm captura y muestra el valor, sin eco en la shell.
             run("python3 scripts/markterm-dialog.py 6 Continuar?", 0.6)
-            self.expect_text(master, all_out, "Diálogo listo", timeout=20)
+            self.expect(
+                master, all_out,
+                lambda rs: "Diálogo listo" in bytes(all_out).decode("utf-8", "replace"),
+                "Diálogo listo (lógico, en stream)", timeout=20)
+            self.expect_text(master, all_out, "╭", timeout=10)  # modal abierto
             os.write(master, b"SI\r")
             self.expect_text(master, all_out, "DIALOGO valor: SI", timeout=10)
             run("python3 scripts/markterm-input.py 5 Nombre:", 0.6)
@@ -1925,6 +1991,9 @@ class MarkTermTest(unittest.TestCase):
             rows = reconstruct(bytes(out), 40, 100)
             load = next(i for i, r in enumerate(rows) if "[ Simular carga ]" in r)
             load_col = rows[load].find("[ Simular carga ]") + 3
+            # poll() es solo diagnostico: si murio, informar como/señal/fase
+            self.assert_proc_alive(proc, master, out,
+                                   "studio:antes-de-simular-carga")
             os.write(master, b"\x1b[<0;%d;%dM" % (load_col, load + 1))
             self.expect(
                 master, out,
@@ -2257,7 +2326,17 @@ class MarkTermTest(unittest.TestCase):
             self.assertTrue(any("10%" in row for row in screen))  # acción interna
 
             os.write(master, b"python3 scripts/markterm-dialog.py 6 'Pregunta?'\n")
-            self.expect_text(master, out, "Diálogo listo", timeout=20)
+            # Sin drain correctivo: el texto puede quedar TAPADO por el overlay
+            # centrado (5 filas, top=(24-5)//2=9) cuando el scroll deja el prompt
+            # en esa banda; reconstruct() refleja el host, donde el modal se pinta
+            # encima. La expectativa valida el estado LOGICO (bytes del script en
+            # el stream) y luego exige el modal visible; nunca un drain temporal.
+            raw_before = len(out)
+            self.expect(
+                master, out,
+                lambda rs: "Diálogo listo" in bytes(out[raw_before:]).decode("utf-8", "replace")
+                           or any("Diálogo listo" in r and "╭" not in r for r in rs),
+                "Diálogo listo (lógico, en stream)", timeout=20)
             self.expect_text(master, out, "╭", timeout=10)  # modal abierto
             os.write(master, b"OK\r")
             self.expect(
