@@ -2258,6 +2258,7 @@ class MarkTermTest(unittest.TestCase):
 
             os.write(master, b"python3 scripts/markterm-dialog.py 6 'Pregunta?'\n")
             self.expect_text(master, out, "Diálogo listo", timeout=20)
+            out.extend(self.drain(master, 0.3))
             self.expect_text(master, out, "╭", timeout=10)  # modal abierto
             os.write(master, b"OK\r")
             self.expect(

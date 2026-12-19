@@ -24,6 +24,9 @@ jobs:
       - name: Install ffmpeg (macOS)
         if: runner.os == 'macOS'
         run: brew install ffmpeg
+      - name: Install Fish and Neovim (macOS)
+        if: runner.os == 'macOS'
+        run: brew install fish neovim
       - name: Lint
         run: make lint
       - name: Build
