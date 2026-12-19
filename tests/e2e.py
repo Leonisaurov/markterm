@@ -45,34 +45,12 @@ def reconstruct(data, rows_count=None, cols_count=None):
                 break
             seq = text[i + 2:j]
             final = text[j]
-            if final == "K":
-                mode = seq.split(";")[0] if seq else "0"
-                try: mode = int(mode or 0)
-                except ValueError: mode = 0
-                if mode == 0:
-                    for cc in range(c, cols_count): screen[r][cc] = " "
-                elif mode == 1:
-                    for cc in range(0, c + 1): screen[r][cc] = " "
-                elif mode == 2:
-                    for cc in range(cols_count): screen[r][cc] = " "
-            elif final == "H":
+            if final == "H":
                 parts = seq.split(";")
                 r = min(int(parts[0] or 1) - 1, rows_count - 1)
                 c = min(int(parts[1] or 1) - 1, cols_count - 1) if len(parts) > 1 else 0
             elif final == "J":
-                mode = seq.split(";")[0] if seq else "0"
-                try: mode = int(mode or 0)
-                except ValueError: mode = 0
-                if mode >= 2:
-                    screen = [[" "] * cols_count for _ in range(rows_count)]
-                elif mode == 1:
-                    for rr in range(r + 1):
-                        for cc in range(cols_count if rr < r else c + 1):
-                            screen[rr][cc] = " "
-                else:
-                    for rr in range(r, rows_count):
-                        for cc in range(c if rr == r else 0, cols_count):
-                            screen[rr][cc] = " "
+                screen = [[" "] * cols_count for _ in range(rows_count)]
             i = j + 1
             continue
         if text[i] == "\r":
