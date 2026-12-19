@@ -477,9 +477,15 @@ static pid_t spawn_fallback_shell(ti_pty* pty, const struct termios* termios,
 
     char* shell = getenv("SHELL");
     if (shell == NULL || shell[0] == '\0') shell = "/bin/sh";
-    char* cmd[3] = {shell, NULL, NULL};
+    /* La shell de respaldo debe quedar interactiva para no morir al primer
+       EOF: en Darwin /bin/bash sin -l ni -i lee el PTY como script y sale
+       al instante (Studio moría con 0 tras el toast de métricas). bash
+       acepta -l y -i a la vez; zsh/fish igual. Para sh/zsh se usa -i. */
+    char* cmd[4] = {shell, NULL, NULL, NULL};
     if (strcmp(shell, "/bin/bash") == 0 || strcmp(shell, "bash") == 0) {
-        cmd[1] = "-l";
+        cmd[1] = "-l"; cmd[2] = "-i";
+    } else {
+        cmd[1] = "-i";
     }
     if (ti_pty_spawn(pty, cmd) == -1) {
         close(slave);
