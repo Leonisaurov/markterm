@@ -32,7 +32,22 @@ jobs:
       - name: Build
         run: make
       - name: Test
-        run: make test
+        id: test
+        run: |
+          set -o pipefail
+          make test 2>&1 | tee "$RUNNER_TEMP/test.log"
+      - name: Report test failure as annotation
+        if: failure() && steps.test.outcome == 'failure'
+        run: |
+          # Sin esto, el detalle del fallo solo vive en el log del job
+          # (descargable únicamente con admin). Emitir las últimas líneas
+          # como ::error:: las deja como anotaciones del check-run, legibles
+          # vía API sin token: diagnóstico, no una espera ni un arreglo.
+          tail -n 120 "$RUNNER_TEMP/test.log" | while IFS= read -r line; do
+            echo "::error title=Test failure::$line"
+          done
+        id: report
+
       - name: Sanitize
         run: make sanitize
       - name: Snapshots

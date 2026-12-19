@@ -622,13 +622,33 @@ class MarkTermTest(unittest.TestCase):
             self.assertIn(b"ti_pty_open", self.drain(master, 0.1))
             now = termios.tcgetattr(slave)
             if sys.platform == "darwin":
-                # 0x20000000 en c_lflag es FLUSHO en el SDK de macOS
-                # (/usr/include/sys/ttydefaults.h). Es estado 'flush output'
-                # que el kernel alterna con FLUSH (Ctrl-O); el XOR observado
-                # tras ti_tty_raw/restore no es un flag de modo: se normaliza
-                # SOLO este bit y se compara el resto campo a campo.
+                # En Darwin, sys/termios.h (XNU): PENDIN=0x20000000
+                # ("retype pending input (state)") y FLUSHO=0x00800000
+                # ("output being flushed (state)") son bits de ESTADO en
+                # c_lflag, no flags de modo: el kernel los conmuta solo
+                # (p. ej. al reescribir entrada pendiente), así que pueden
+                # diferir sin que ti_tty_restore() haya dejado mal restaurado
+                # ningún modo. Se normalizan SOLO esos dos bits de estado y
+                # se compara el resto campo a campo, con el XOR en el mensaje
+                # para que cualquier diferencia real siga siendo visible.
+                # Ojo: 0x20000000 NO es FLUSHO (eso era un error previo).
+                state_bits = 0x20000000 | 0x00800000  # PENDIN | FLUSHO
                 now = list(now); orig = list(original_termios)
-                now[3] &= ~0x20000000; orig[3] &= ~0x20000000
+                self.assertEqual(
+                    len(now), 7,
+                    "tcgetattr en Darwin: [iflag,oflag,cflag,lflag,ispeed,ospeed,cc]")
+                diffs = []
+                for idx in range(4):
+                    xor = (now[idx] ^ orig[idx]) & ~0  # diagnóstico crudo
+                    masked = (now[idx] & ~state_bits) ^ (orig[idx] & ~state_bits) \
+                        if idx == 3 else xor
+                    if masked:
+                        diffs.append("campo %d XOR=0x%x" % (idx, xor))
+                self.assertFalse(
+                    diffs,
+                    "termios no restaurado en Darwin (c_lflag idx=3): %s"
+                    % "; ".join(diffs))
+                now[3] &= ~state_bits; orig[3] &= ~state_bits
                 self.assertEqual(now, orig)
             else:
                 self.assertEqual(now, original_termios)
