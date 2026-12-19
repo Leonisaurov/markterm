@@ -40,11 +40,17 @@ jobs:
         if: failure() && steps.test.outcome == 'failure'
         run: |
           # Sin esto, el detalle del fallo solo vive en el log del job
-          # (descargable únicamente con admin). Emitir las últimas líneas
-          # como ::error:: las deja como anotaciones del check-run, legibles
-          # vía API sin token: diagnóstico, no una espera ni un arreglo.
-          tail -n 120 "$RUNNER_TEMP/test.log" | while IFS= read -r line; do
-            echo "::error title=Test failure::$line"
+          # (descargable únicamente con admin). Emitir el bloque FAIL/ERROR
+          # completo como ::error:: las deja como anotaciones del check-run,
+          # legibles vía API sin token: diagnóstico, no una espera ni un arreglo.
+          grep -A 60 -E '^(FAIL|ERROR): ' "$RUNNER_TEMP/test.log" \
+            | head -n 400 \
+            | while IFS= read -r line; do
+                echo "::error title=Test failure::$line"
+              done
+          # Y también el resumen final de la corrida.
+          tail -n 8 "$RUNNER_TEMP/test.log" | while IFS= read -r line; do
+            echo "::error title=Test summary::$line"
           done
         id: report
 
