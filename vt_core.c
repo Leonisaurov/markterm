@@ -562,9 +562,13 @@ bool is_combining(uint32_t cp) {
 }
 
 void put_cp(Vt* vt, uint32_t cp) {
-    if (is_combining(cp) && vt->cx > 0) {
-        current(vt)[vt->cx - 1].combining = cp;
-        return;
+    bool wide = false;
+    if (cp >= 0x300) {
+        if (is_combining(cp) && vt->cx > 0) {
+            current(vt)[vt->cx - 1].combining = cp;
+            return;
+        }
+        wide = is_wide(cp);
     }
     if (vt->cx >= vt->cols) {
         if (vt->autowrap) {
@@ -579,10 +583,10 @@ void put_cp(Vt* vt, uint32_t cp) {
     VtCell* row = current(vt);
     blank_cell(vt, &row[vt->cx]);
     row[vt->cx].cp = cp;
-    row[vt->cx].attr |= is_wide(cp) ? VT_ATTR_WIDE : 0;
+    row[vt->cx].attr |= wide ? VT_ATTR_WIDE : 0;
     vt->last_cp = cp;
     vt->cx++;
-    if (is_wide(cp) && vt->cx < vt->cols) {
+    if (wide && vt->cx < vt->cols) {
         blank_cell(vt, &row[vt->cx]);
         row[vt->cx].cp = 0;
         row[vt->cx].attr |= VT_ATTR_WIDE;

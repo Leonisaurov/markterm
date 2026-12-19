@@ -1865,6 +1865,114 @@ static void test_color_fidelity(void) {
 }
 
 
+static void test_all_elements_reserve_geometry_and_prompt(void) {
+    const char* path = "/tmp/markterm-test-all-geom.ppm";
+    static unsigned char pixels[32 * 16 * 3];
+    memset(pixels, 0x66, sizeof(pixels));
+    write_graphics_ppm(path, 32, 16, pixels);
+    Vt* vt = make_vt(48, 70);
+    vt->graphics_mode = VT_GRAPHICS_KITTY;
+
+    const char* seqs[] = {
+        "\x1b]9901;MARK\x07\r\n",
+        "\x1b]9903;900\x07\r\n",
+        "\x1b]9905;https://example.test;LINK\x07\r\n",
+        "\x1b]9907;101;50\x07\r\n",
+        "\x1b]9908;102;BOTON;toast|ok|20\x07\r\n",
+        "\x1b]9913;119;DET;linea1~linea2\x07\r\n",
+        "\x1b]9915;103;CHECK;toast|ok|20;0\x07\r\n",
+        "\x1b]9916;104;SEL;A|B;0\x07\r\n",
+        "\x1b]9917;105;T1|T2;B1|B2;0\x07\r\n",
+        "\x1b]9919;106;H1|H2;A|1;B|2\x07\r\n",
+        "\x1b]9920;107;SLIDER;50;100\x07\r\n",
+        "\x1b]9923;108;X|Y;0\x07\r\n",
+        "\x1b]9925;109;BADGE;toast|ok|20\x07\r\n",
+        "\x1b]9928;110;METER;50;100\x07\r\n",
+        "\x1b]9931;111;EDIT;;toast|ok|20\x07\r\n",
+        "\x1b]9934;112;TEXT\x07\r\n",
+        "\x1b]9936;113;SPARK;1,2,3;10\x07\r\n",
+        "\x1b]9938;114;SPIN;braille\x07\r\n",
+        "\x1b]9939;115;MENU;A=toast|a|20~B=toast|b|20;0\x07\r\n",
+        "\x1b]9940;116;LIST;a|b|c;0;2\x07\r\n",
+        "\x1b]9919;120;Name|Val;A|1~B|2\x07\r\n",
+    };
+    for (size_t i = 0; i < sizeof(seqs) / sizeof(seqs[0]); i++)
+        vt_feed(vt, seqs[i], strlen(seqs[i]));
+    char img[256];
+    snprintf(img, sizeof(img), "\x1b]9937;121;IMG;%s\x07", path);
+    vt_feed(vt, img, strlen(img));
+    // Debajo de la imagen (que reserva sus filas) queda el prompt.
+    vt_feed(vt, "\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\x1b[?25l",
+            strlen("\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\x1b[?25l"));
+    vt_feed(vt, "PROMPT_DISPONIBLE", strlen("PROMPT_DISPONIBLE"));
+
+    int visible = 0;
+    for (int i = 0; i < vt->marks_cap; i++) {
+        VtMark* m = &vt->marks[i];
+        if (!m->active) continue;
+        VtGeom g = vt_element_geometry(vt, m);
+        if (!g.visible) {
+            assert(g.rows == 0 || g.cols == 0 || g.top < 0 || g.top >= vt->rows ||
+                   g.left < 0 || g.left >= vt->cols);
+            continue;
+        }
+        visible++;
+        assert(g.top >= 0 && g.top < vt->rows);
+        assert(g.left >= 0 && g.left < vt->cols);
+        assert(g.rows > 0 && g.cols > 0);
+        assert(g.top + g.rows <= vt->rows);
+        assert(g.left + g.cols <= vt->cols);
+        assert(g.cols <= g.full_cols && g.rows <= g.full_rows);
+        assert(g.full_cols >= 1 && g.full_rows >= 1);
+        assert(g.anchor != INT_MIN);
+        if (m->kind == EL_IMAGE) {
+            assert(g.cols == vt_image_cells_x(m));
+            assert(g.rows == vt_image_cells_y(m));
+        }
+        // El clic fuera de la geometría visible no debe seleccionar este
+        // elemento en su fila (las filas son únicas en esta prueba).
+        int outside_col = g.left + g.cols;
+        if (outside_col < vt->cols) {
+            int hit = vt_element_at(vt, g.top, outside_col);
+            if (hit >= 0) {
+                VtMark* other = &vt->marks[hit];
+                assert(other->line_id != m->line_id ||
+                       other->kind == EL_IMAGE);
+            }
+        }
+    }
+    assert(visible >= 18);
+
+    // El prompt escrito debajo sigue en el modelo y en el frame renderizado.
+    vt->force_redraw = true;
+    const char* frame = vt_render(vt);
+    assert(strstr(frame, "PROMPT_DISPONIBLE") != NULL);
+    int prompt_row = -1;
+    for (int r = 0; r < vt->rows; r++) {
+        char text[256] = {0};
+        int p = 0;
+        for (int c = 0; c < vt->cols && p < 250; c++) {
+            uint32_t cp = vt_cell(vt, r, c);
+            if (cp > 0 && cp < 128) text[p++] = (char)cp;
+        }
+        if (strstr(text, "PROMPT_DISPONIBLE") != NULL) { prompt_row = r; break; }
+    }
+    assert(prompt_row >= 0);
+
+    // Diagnóstico: todos los elementos exponen geometry y el cursor sigue
+    // disponible en la fila del prompt.
+    vt->diag_geometry = true;
+    char* json = vt_dump_json(vt);
+    assert(json != NULL);
+    assert(strstr(json, "\"cursor_x\":") != NULL);
+    assert(strstr(json, "\"geometry\":") != NULL);
+    free(json);
+
+    vt_deinit(vt);
+    remove(path);
+    puts("all elements geometry and prompt OK");
+}
+
 static void test_geometry_clipping_and_diag(void) {
     const char* path = "/tmp/markterm-test-geom.ppm";
     static unsigned char pixels[64 * 24 * 3];
@@ -2158,6 +2266,35 @@ static void test_slider_drag_list_table_tabs(void) {
     run_action(vt, NULL, "tab|2|1");
     assert(vt->active_group == 21);
     vt_deinit(vt);
+
+    // Las filas VT insertadas por list/tabla de un panel inactivo se
+    // reservan en blanco y no se filtran al cambiar de pestaña.
+    vt = make_vt(12, 60);
+    vt_feed(vt, "\x1b]9917;1;P1|P2;x|y;0;10\x07",
+            strlen("\x1b]9917;1;P1|P2;x|y;0;10\x07"));
+    run_action(vt, NULL, "tab|1|0");
+    assert(vt->active_group == 10);
+    vt_feed(vt, "\x1b]9927;10\x07\x1b]9940;7;Lista;L1|L2;0;2\x07",
+            strlen("\x1b]9927;10\x07\x1b]9940;7;Lista;L1|L2;0;2\x07"));
+    vt_feed(vt, "\x1b]9927;11\x07\x1b]9919;8;H;T1|V1~T2|V2\x07",
+            strlen("\x1b]9927;11\x07\x1b]9919;8;H;T1|V1~T2|V2\x07"));
+    vt->force_redraw = true;
+    const char* gframe = vt_render(vt);
+    assert(strstr(gframe, "L1") != NULL);
+    assert(strstr(gframe, "T1|V1") == NULL);
+    assert(strstr(gframe, "T2|V2") == NULL);
+    run_action(vt, NULL, "tab|1|1");
+    assert(vt->active_group == 11);
+    gframe = vt_render(vt);
+    assert(strstr(gframe, "T1|V1") != NULL);
+    assert(strstr(gframe, "T2|V2") != NULL);
+    assert(strstr(gframe, "L1") == NULL);
+    assert(strstr(gframe, "L2") == NULL);
+    run_action(vt, NULL, "group|10");
+    gframe = vt_render(vt);
+    assert(strstr(gframe, "L1") != NULL);
+    assert(strstr(gframe, "T1|V1") == NULL);
+    vt_deinit(vt);
     puts("slider drag, list, table and tabs OK");
 }
 
@@ -2287,6 +2424,7 @@ int main(void) {
     test_video_playback();
     test_horizontal_offset();
     test_geometry_clipping_and_diag();
+    test_all_elements_reserve_geometry_and_prompt();
     test_dynamic_marks_and_expulsion();
     test_cpu_invisible_components();
     test_resize_reflow();

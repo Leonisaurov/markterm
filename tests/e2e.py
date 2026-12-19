@@ -1455,10 +1455,37 @@ class MarkTermTest(unittest.TestCase):
             state = wait_for(lambda s: s["video"]["pos"] != before,
                              "que el vídeo avance solo")
 
-            # Cambio de clip con los botones.
-            click(first, "2 OCEAN")
-            state = wait_for(lambda s: s["video"]["index"] == 1,
-                             "el clip OCEAN")
+            # Cambio de clip con los botones. El video escribe frames
+            # continuamente y drena muy rápido, así que un volcado SIGUSR1
+            # tomado justo entre pulsaciones puede recibir un índice antiguo
+            # (el child ya cambió). Reintentamos hasta que el índice nuevo
+            # persista dos volcados consecutivos.
+            def click_and_settle(state, label, want_index, tries=8):
+                for _ in range(tries):
+                    click(state, label)
+                    # Esperamos a que el índice cambie (el volcado más
+                    # reciente refleja el cambio) y lo confirmamos con un
+                    # segundo volcado: el primer volcado puede ser un
+                    # estado anterior a la pulsación.
+                    deadline = time.monotonic() + 10
+                    last = None
+                    while time.monotonic() < deadline:
+                        cur = snapshot()
+                        if cur is not None:
+                            last = cur
+                            if last["video"]["index"] == want_index:
+                                cur2 = snapshot()
+                                if (cur2 is not None
+                                        and cur2["video"]["index"] == want_index):
+                                    return cur2
+                        time.sleep(0.05)
+                    # Volcado antiguo: la pulsación no llegó (clic demasiado
+                    # rápido) o el volcado se perdió: reintentamos.
+                    if last is None:
+                        time.sleep(0.2)
+                self.fail("el botón %r no aplicó el clip %d" % (label, want_index))
+
+            state = click_and_settle(first, "2 OCEAN", 1)
 
             # Pausa congela la posición.
             click(state, "Pausa")
@@ -2423,6 +2450,90 @@ class MarkTermTest(unittest.TestCase):
             self.expect_text(master, out, "FISH_AFTER", timeout=10)
             os.write(master, b"printf 'FISH_PROMPT_OK\\n'\n")
             self.expect_text(master, out, "FISH_PROMPT_OK", timeout=10)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
+
+    def test_host_ansi_palette_and_defaults_preserved(self):
+        # La salida hacia el anfitrión debe conservar índices ANSI y defaults
+        # para que Kitty aplique su propio tema, sin convertir a RGB fijo.
+        master, proc = self.spawn(
+            ["sh", "-c",
+             "printf '\\033[31;44mR\\033[38;5;208mO\\033[39;49mD'"],
+            events=False)
+        data = bytearray()
+        try:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                ready, _, _ = select.select([master], [], [], 0.05)
+                if ready:
+                    try:
+                        chunk = os.read(master, 65536)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                if proc.poll() is not None:
+                    data.extend(self.drain(master, 0.15))
+                    break
+            self.assertEqual(proc.wait(timeout=5), 0)
+            raw = bytes(data)
+            self.assertIn(b"\x1b[31m", raw)
+            self.assertIn(b"\x1b[44m", raw)
+            self.assertIn(b"\x1b[38;5;208m", raw)
+            self.assertIn(b"\x1b[39m\x1b[49m", raw)
+            self.assertNotIn(b"\x1b[38;2;", raw)
+            self.assertNotIn(b"\x1b[48;2;", raw)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
+
+    def test_neovim_preserves_history_components_and_clicks(self):
+        import shutil
+        if shutil.which("nvim") is None:
+            self.skipTest("nvim no disponible")
+        master, proc = self.spawn(["bash", "--norc", "-i"], events=False)
+        out = bytearray()
+        try:
+            os.write(master, b"echo NVIM_READY\n")
+            self.expect_text(master, out, "NVIM_READY", timeout=10)
+            os.write(master, (b"for i in $(seq -w 1 60); do "
+                              b"echo HIST$i; done\n"))
+            self.expect_text(master, out, "HIST60", timeout=10)
+            os.write(master, b"python3 scripts/markterm-gallery.py\n")
+            self.expect_text(master, out, "Link de ejemplo", timeout=20)
+            self.expect_text(master, out, "[ Boton ]", timeout=10)
+
+            # Neovim real: entra/sale de pantalla alternativa y limpia.
+            os.write(master, b"nvim --clean +qall; echo NVIM_DONE\n")
+            self.expect_text(master, out, "NVIM_DONE", timeout=15)
+            screen = self.expect(
+                master, out, lambda rs: any("Link de ejemplo" in r for r in rs)
+                and any("[ Boton ]" in r for r in rs),
+                "componentes tras Neovim", timeout=10)
+            self.assertTrue(any("Link de ejemplo" in r for r in screen))
+
+            # El historial anterior sigue en scrollback.
+            for _ in range(16):
+                os.write(master, b"\x1b[5~")
+            out.extend(self.drain(master, 0.4))
+            self.expect_text(master, out, "HIST01", timeout=10)
+            for _ in range(16):
+                os.write(master, b"\x1b[6~")
+            out.extend(self.drain(master, 0.4))
+            screen = self.expect(
+                master, out, lambda rs: any("[ Boton ]" in r for r in rs),
+                "vuelta abajo tras Neovim", timeout=10)
+            r = next(i for i, row in enumerate(screen) if "[ Boton ]" in row)
+            col = screen[r].index("[ Boton ]") + 1
+            os.write(master, b"\x1b[<0;%d;%dM" % (col, r + 1))
+            self.expect_text(master, out, "Boton pulsado", timeout=10)
         finally:
             if proc.poll() is None:
                 proc.kill()

@@ -343,10 +343,15 @@ static void list_paint(Vt* vt, VtMark* m) {
         list_part(m, index, item, sizeof(item));
         buf_add(line, &n, sizeof(line), index == m->value ? "> " : "  ");
         buf_add(line, &n, sizeof(line), item);
+        // Las filas insertadas son VT real: si el panel no está activo se
+        // reservan en blanco, sin filtrar texto de otro panel.
+        if (!group_visible(vt, m)) line[0] = '\0';
         write_text_row(vt, top + 1 + i, line,
-                       index == m->value
-                           ? (VT_ATTR_REVERSE | VT_ATTR_BOLD)
-                           : (VT_ATTR_DEF_FG | VT_ATTR_DEF_BG));
+                       !group_visible(vt, m)
+                           ? (VT_ATTR_DEF_FG | VT_ATTR_DEF_BG)
+                           : (index == m->value
+                               ? (VT_ATTR_REVERSE | VT_ATTR_BOLD)
+                               : (VT_ATTR_DEF_FG | VT_ATTR_DEF_BG)));
         mark_dirty(vt, top + 1 + i);
     }
     vt->dirty = true;
@@ -428,13 +433,25 @@ static void table_paint(Vt* vt, VtMark* m) {
         table_row_text(m, index, row, sizeof(row));
         buf_add(line, &n, sizeof(line), index == m->value ? "> " : "  ");
         buf_add(line, &n, sizeof(line), row);
+        if (!group_visible(vt, m)) line[0] = '\0';
         write_text_row(vt, top + 1 + i, line,
-                       index == m->value
-                           ? (VT_ATTR_REVERSE | VT_ATTR_BOLD)
-                           : (VT_ATTR_DEF_FG | VT_ATTR_DEF_BG));
+                       !group_visible(vt, m)
+                           ? (VT_ATTR_DEF_FG | VT_ATTR_DEF_BG)
+                           : (index == m->value
+                               ? (VT_ATTR_REVERSE | VT_ATTR_BOLD)
+                               : (VT_ATTR_DEF_FG | VT_ATTR_DEF_BG)));
         mark_dirty(vt, top + 1 + i);
     }
     vt->dirty = true;
+}
+
+static void repaint_group_rows(Vt* vt) {
+    for (int i = 0; i < vt->marks_cap; i++) {
+        VtMark* m = &vt->marks[i];
+        if (!m->active || m->max <= 0) continue;
+        if (m->kind == EL_LIST) list_paint(vt, m);
+        else if (m->kind == EL_TABLE) table_paint(vt, m);
+    }
 }
 
 void table_relayout(Vt* vt, VtMark* m) {
@@ -1550,6 +1567,7 @@ void run_single_action(Vt* vt, VtMark* action_mark, char* action) {
         if (g < 0) g = 0;
         if (g > 100) g = 100;
         vt->active_group = g;
+        repaint_group_rows(vt);
         for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
         vt->dirty = true;
     } else if (strcmp(f[0], "progress") == 0 && n > 2) {
@@ -1644,6 +1662,7 @@ void run_single_action(Vt* vt, VtMark* action_mark, char* action) {
             m->value = atoi(f[2]);
             if (m->value < 0) m->value = 0;
             vt->active_group = m->group_base > 0 ? m->group_base + m->value : m->value + 1;
+            repaint_group_rows(vt);
             for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
             mark_dirty_for_line(vt, m->line_id);
             vt->dirty = true;
@@ -2359,6 +2378,7 @@ bool vt_element_click(Vt* vt, int row, int col, int button) {
                 // Cada widget de pestañas puede tener su propia base de
                 // grupos (group_base); por defecto 0 -> panel i+1.
                 vt->active_group = m->group_base > 0 ? m->group_base + i : i + 1;
+                repaint_group_rows(vt);
                 for (int r = 0; r < vt->rows; r++) mark_dirty(vt, r);
                 vt->dirty = true;
                 run_action(vt, m, m->action);

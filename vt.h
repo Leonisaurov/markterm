@@ -43,14 +43,14 @@
 #define VT_STYLE_BG   (1u << 1)
 #define VT_STYLE_ATTR (1u << 2)
 
-#define VT_COLOR_DEFAULT 0u
-#define VT_COLOR_SET_RGB 1u
+#define VT_COLOR_DEFAULT ((uint16_t)0)
+#define VT_COLOR_SET_RGB ((uint16_t)1)
 /* Un color indexado conserva su índice (no se fija un RGB de paleta). El
  * renderer lo emite como SGR 30-37/90-97 o 38;5;n para que sea el anfitrión
  * quien aplique su propia paleta. El RGB guardado en la celda es solo una
  * instantánea para comparación/depuración. */
 #define VT_COLOR_INDEX_FLAG 0x100u
-#define VT_COLOR_MAKE_INDEX(i) (VT_COLOR_INDEX_FLAG | (uint32_t)((i) & 0xff))
+#define VT_COLOR_MAKE_INDEX(i) ((uint16_t)(0x100u | ((uint32_t)((i) & 0xff))))
 #define VT_COLOR_IS_INDEX(c) (((c) & VT_COLOR_INDEX_FLAG) != 0)
 #define VT_COLOR_INDEX_OF(c) ((int)((c) & 0xffu))
 
@@ -105,11 +105,11 @@ typedef struct {
 typedef struct {
     uint32_t cp;
     uint32_t combining; /* optional combining codepoint drawn on this cell */
+    uint16_t attr;
+    uint16_t fg_color;
+    uint16_t bg_color;
     uint8_t fg[3];
     uint8_t bg[3];
-    uint32_t fg_color;
-    uint32_t bg_color;
-    uint16_t attr;
 } VtCell;
 
 typedef enum {
@@ -232,7 +232,7 @@ typedef struct Vt {
     bool saved_origin;
     int alt_x, alt_y;
     uint8_t fg[3], bg[3];
-    uint32_t fg_color, bg_color;
+    uint16_t fg_color, bg_color;
     uint16_t attr;
     char title[256];
     int default_cps;
