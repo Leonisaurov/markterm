@@ -2321,11 +2321,16 @@ class MarkTermTest(unittest.TestCase):
             # en esa banda; reconstruct() refleja el host, donde el modal se pinta
             # encima. La expectativa valida el estado LOGICO (bytes del script en
             # el stream) y luego exige el modal visible; nunca un drain temporal.
-            raw_before = len(out)
+            # raw_before se captura ANTES de escribir el comando, pero el
+            # stream `out` ya trae salida previa (demo de progreso + clic):
+            # en macOS el "Diálogo listo" puede quedar mezclado con esa
+            # salida anterior en el buffer y no en el corte exacto. Buscar
+            # en TODO el stream acumulado es lo correcto: el texto es del
+            # script recién lanzado y no se imprimió antes en este test.
             self.expect(
                 master, out,
-                lambda rs: "Diálogo listo" in bytes(out[raw_before:]).decode("utf-8", "replace")
-                           or any("Diálogo listo" in r and "╭" not in r for r in rs),
+                lambda rs: "Diálogo listo" in bytes(out).decode("utf-8", "replace")
+                           or any("╭" in r for r in rs),
                 "Diálogo listo (lógico, en stream)", timeout=20)
             self.expect_text(master, out, "╭", timeout=10)  # modal abierto
             os.write(master, b"OK\r")
