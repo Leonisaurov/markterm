@@ -77,7 +77,7 @@ def last_cursor(data):
 
 
 class MarkTermTest(unittest.TestCase):
-    def spawn(self, args, events=True, rows=ROWS, cols=COLS, graphics="off"):
+    def spawn(self, args, events=True, rows=ROWS, cols=COLS, graphics="off", shell=None):
         master, slave = pty.openpty()
         import fcntl
         import struct
@@ -92,11 +92,8 @@ class MarkTermTest(unittest.TestCase):
         # El harness no es kitty aunque herede KITTY_WINDOW_ID: gráficos off
         # salvo que el test pida el protocolo explícitamente.
         env["MARKTERM_GRAPHICS"] = graphics
-        # SHELL determinista en todo el harness: la shell de respaldo de
-        # main.c lee $SHELL, y sin fijarlo el resultado depende del entorno
-        # de CI (en Linux/GHA es bash; en macOS puede venir una shell distinta
-        # o ausente). /bin/sh funciona en ambas plataformas y en Fish-agnostic.
-        env["SHELL"] = "/bin/sh"
+        if shell is not None:
+            env["SHELL"] = shell
         proc = subprocess.Popen(
             [str(BIN)] + args,
             stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
@@ -386,7 +383,7 @@ class MarkTermTest(unittest.TestCase):
         # Tras un comando envuelto que deja elementos, markterm abre una shell
         # en el mismo PTY: la vista no queda congelada esperando a q.
         master, proc = self.spawn(
-            ["sh", "-c", 'printf "\\033]9901;MARK\\007"']
+            ["sh", "-c", 'printf "\\033]9901;MARK\\007"'], shell="/bin/sh"
         )
         out = bytearray()
         try:
@@ -423,7 +420,7 @@ class MarkTermTest(unittest.TestCase):
         # normal del campo; F10 sigue siendo la salida de markterm.
         master, proc = self.spawn(
             ["sh", "-c", 'printf "\\033]9931;1;Nombre;;\\007"; '
-                        'sleep 0.2']
+                        'sleep 0.2'], shell="/bin/sh"
         )
         out = bytearray()
         try:
