@@ -2257,7 +2257,6 @@ class MarkTermTest(unittest.TestCase):
             self.assertTrue(any("10%" in row for row in screen))  # acción interna
 
             os.write(master, b"python3 scripts/markterm-dialog.py 6 'Pregunta?'\n")
-            out.extend(self.drain(master, 0.3))
             self.expect_text(master, out, "Diálogo listo", timeout=20)
             self.expect_text(master, out, "╭", timeout=10)  # modal abierto
             os.write(master, b"OK\r")
