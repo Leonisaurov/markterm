@@ -78,12 +78,7 @@ def reconstruct(data, rows_count=None, cols_count=None):
         if text[i] == "\r":
             c = 0
         elif text[i] == "\n":
-            if r >= rows_count - 1:
-                del screen[0]
-                screen.append([" "] * cols_count)
-                r = rows_count - 1
-            else:
-                r += 1
+            r = min(r + 1, rows_count - 1)
         else:
             if 0 <= r < rows_count and 0 <= c < cols_count:
                 screen[r][c] = text[i]
